@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { CheckSquare, Download, Plus, Search, Trash2, Upload, X } from 'lucide-react';
+import { CheckSquare, Download, Plus, Printer, Search, Trash2, Upload, X } from 'lucide-react';
 import type { Transaction, TransactionType } from '../types';
 import { useWallet } from '../store/useWalletStore';
 import { computePeriodStats } from '../utils/math';
 import { formatMoney } from '../utils/format';
 import { downloadFile, exportTransactionsToCsv } from '../utils/csv';
+import { generatePrintableFinancialReport } from '../utils/pdf';
 import { PeriodSelector } from '../components/PeriodSelector';
 import { TransactionList } from '../components/TransactionList';
 import { BankCsvImportModal } from '../components/BankCsvImportModal';
@@ -147,6 +148,22 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
           >
             <Download className="w-3.5 h-3.5" />
             Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              generatePrintableFinancialReport(
+                filtered,
+                data.accounts,
+                data.categories,
+                data.settings.currency,
+                `Filtered Period (${filtered.length} entries)`
+              )
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] bg-white dark:bg-[#141416] text-[#09090A] dark:text-[#FAFAFC] hover:bg-[#EBEBF0]/60 dark:hover:bg-[#1C1C1F] transition-colors"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            PDF / Print
           </button>
           <button
             type="button"

@@ -13,11 +13,13 @@ Ivy Libre ist ein zu 100 % freies, quelloffenes (FOSS) und datenschutzfreundlich
 
 ---
 
-## ✨ Neue Game-Changer Features
+## ✨ Hauptfunktionen & Features
 1. **Lokaler OCR-Belegscanner**: Scanne Kassenbons, Rechnungen oder Fahrkarten direkt im Browser (100% lokal, ohne externe KI-Server) und konvertiere sie automatisch in Buchungen.
 2. **Einrichtungs-Assistent (DE / AT / CH)**: Wähle beim ersten Start deine Region, Währung und richte deine Giro-, Tagesgeld- und Spar-Konten mit Startguthaben ein.
 3. **Monatsrückblick & Finanzcoach**: Erhalte smarte Spar-Tipps, verfolge deine Sparquote und unterstütze das Projekt flexibel per Kaffeebons-Spende.
-4. **Erweiterte SEO & Rich Snippets**: Perfekt optimiert für Suchmaschinen (Google, Bing) mit Schema.org SoftwareApplication- und FAQ-Daten.
+4. **Biometrie & PIN-Sperre**: Schütze deine Finanzdaten mit Windows Hello / TouchID / FaceID oder einer sicheren lokalen PIN.
+5. **PDF- & Druckberichte**: Erstelle saubere, druckbare Finanzberichte und Export-Übersichten.
+6. **Bank-CSV-Import & WebDAV-Sync**: Unterstützt den Import von Kontoauszügen im DACH-Raum sowie optionalen, verschlüsselten WebDAV-Sync.
 
 ---
 

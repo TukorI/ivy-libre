@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Delete, Lock, ShieldCheck } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Delete, Lock, ShieldCheck, Fingerprint } from 'lucide-react';
 import { useWallet } from '../store/useWalletStore';
 import { verifyPin } from '../utils/pin';
 
@@ -12,7 +12,42 @@ export const LockScreen: React.FC<LockScreenProps> = ({ onUnlock }) => {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
   const lang = data.settings.language === 'de' ? 'de' : 'en';
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.PublicKeyCredential) {
+      PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable?.().then((available) => {
+        setBiometricAvailable(Boolean(available));
+      }).catch(() => {
+        setBiometricAvailable(false);
+      });
+    }
+  }, []);
+
+  const handleBiometricUnlock = async () => {
+    if (!window.PublicKeyCredential) return;
+    try {
+      setChecking(true);
+      setError('');
+      const challenge = new Uint8Array(32);
+      window.crypto.getRandomValues(challenge);
+      const assertion = await navigator.credentials.get({
+        publicKey: {
+          challenge,
+          timeout: 60000,
+          userVerification: 'required',
+        },
+      });
+      if (assertion) {
+        onUnlock();
+      }
+    } catch {
+      setError(lang === 'de' ? 'Biometrie abgebrochen oder nicht eingerichtet.' : 'Biometric unlock cancelled or not configured.');
+    } finally {
+      setChecking(false);
+    }
+  };
 
   const submitPin = async (candidate: string) => {
     if (!data.settings.pinHash || !data.settings.pinSalt) {
@@ -54,9 +89,21 @@ export const LockScreen: React.FC<LockScreenProps> = ({ onUnlock }) => {
             {data.settings.name || 'Ivy Libre'}
           </h1>
           <p className="text-xs text-[#74747A] mt-0.5">
-            {lang === 'de' ? 'Lokale PIN-Sperre aktiv' : 'Enter your local PIN to unlock'}
+            {lang === 'de' ? 'Lokale PIN- oder Biometrie-Sperre' : 'Enter PIN or use Windows Hello / TouchID'}
           </p>
         </div>
+
+        {biometricAvailable && (
+          <button
+            type="button"
+            onClick={handleBiometricUnlock}
+            disabled={checking}
+            className="w-full py-2.5 px-4 rounded-xl border border-[#12B880]/40 bg-[#12B880]/10 text-[#12B880] text-xs font-bold hover:bg-[#12B880]/20 transition-colors flex items-center justify-center gap-2"
+          >
+            <Fingerprint className="w-4 h-4" />
+            {lang === 'de' ? 'Mit Windows Hello / TouchID entsperren' : 'Unlock with Windows Hello / TouchID'}
+          </button>
+        )}
 
         <form
           onSubmit={(e) => {
