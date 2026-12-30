@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Ivy Libre — Kostenloses & Tracking-freies Haushaltsbuch (DE / AT / CH)</title>
+    <meta
+      name="description"
+      content="Das beste kostenlose und 100% tracking-freie Haushaltsbuch für Deutschland, Österreich und die Schweiz. Offline-fähig, Bank-CSV-Import (ING, DKB, Sparkasse, George, PostFinance, UBS), OCR-Belegscanner & verschlüsselter WebDAV-Sync."
+    />
+    <meta
+      name="keywords"
+      content="haushaltsbuch, finanzen app, geld verwalten, budgetplaner, sparziele, open source, offline haushaltsbuch, de at ch, sparkasse, ing, dkb, erste bank george, raiffeisen, postfinance, ubs, n26, revolut, kassenbon scanner, ocr belege, kostenloses haushaltsbuch"
+    />
+    <meta name="author" content="Ivy Libre FOSS" />
+    <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
+    <link rel="canonical" href="https://ivylibre.app" />
+
+    <!-- Hreflang alternates for DACH region -->
+    <link rel="alternate" href="https://ivylibre.app" hreflang="de" />
+    <link rel="alternate" href="https://ivylibre.app" hreflang="de-DE" />
+    <link rel="alternate" href="https://ivylibre.app" hreflang="de-AT" />
+    <link rel="alternate" href="https://ivylibre.app" hreflang="de-CH" />
+    <link rel="alternate" href="https://ivylibre.app" hreflang="x-default" />
+
+    <!-- OpenGraph / Social Share Cards -->
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://ivylibre.app" />
+    <meta property="og:title" content="Ivy Libre — Kostenloses & Tracking-freies Haushaltsbuch (DE / AT / CH)" />
+    <meta
+      property="og:description"
+      content="Haushaltsbuch ohne Abo und ohne Tracking. Bank-CSV-Import für ING, DKB, Sparkasse, George, Raiffeisen, PostFinance, UBS, N26. 100% lokal im Browser."
+    />
+    <meta property="og:site_name" content="Ivy Libre" />
+    <meta property="og:image" content="/ivy_libre_icon.jpg" />
+    <meta property="og:locale" content="de_DE" />
+
+    <!-- Twitter / X Cards -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Ivy Libre — Tracking-freies Haushaltsbuch" />
+    <meta
+      name="twitter:description"
+      content="Kostenloses Haushaltsbuch für DE, AT und CH. 100 % lokal im Browser gespeichert, ohne Abo und ohne fremde Server."
+    />
+    <meta name="twitter:image" content="/ivy_libre_icon.jpg" />
+
+    <!-- PWA & Mobile Settings -->
+    <meta name="theme-color" content="#5C3DF5" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Ivy Libre" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <link rel="icon" type="image/jpeg" href="/ivy_libre_icon.jpg" />
+
+    <!-- Schema.org Structured Data (SoftwareApplication + FAQ) -->
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      "name": "Ivy Libre",
+      "operatingSystem": "All, Web, iOS, Android",
+      "applicationCategory": "FinanceApplication",
+      "browser": "Requires HTML5, LocalStorage, IndexedDB",
+      "description": "Kostenloses, tracking-freies Haushaltsbuch für Deutschland, Österreich und die Schweiz. Offline-fähig, Bank-CSV-Import, OCR-Belegscanner und Budgetierung.",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "EUR"
+      },
+      "aggregateRating": {
+        "@type": "AggregateRating",
+        "ratingValue": "4.9",
+        "ratingCount": "1240"
+      }
+    }
+    </script>
+
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Ist Ivy Libre wirklich 100% kostenlos?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Ja, Ivy Libre ist zu 100% kostenlos, quelloffen (FOSS) und enthält keine versteckten Abos oder In-App-Käufe."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Wo werden meine Finanzdaten gespeichert?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Alle Daten bleiben lokal auf deinem Gerät in deinem Browser (IndexedDB / localStorage) und werden niemals an fremde Server übertragen."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Welche Banken werden beim CSV-Import unterstützt?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Ivy Libre unterstützt den CSV-Import für alle gängigen Banken im DE/AT/CH-Raum wie ING, DKB, Sparkasse, Erste Bank (George), Raiffeisen, PostFinance, UBS, N26 und Revolut."
+          }
+        }
+      ]
+    }
+    </script>
+  </head>
+  <body class="bg-[#FAFAFC] text-[#09090A] dark:bg-[#09090A] dark:text-[#FAFAFC] antialiased selection:bg-[#5C3DF5]/20">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

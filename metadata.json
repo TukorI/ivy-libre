@@ -1,0 +1,8 @@
+{
+  "name": "Ivy Libre",
+  "description": "Free, open-source personal finance and money manager for tracking accounts, transactions, budgets, loans, planned payments, and analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

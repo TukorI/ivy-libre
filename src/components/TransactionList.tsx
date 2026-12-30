@@ -1,0 +1,234 @@
+import React, { useMemo } from 'react';
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Paperclip, Split } from 'lucide-react';
+import type { Transaction } from '../types';
+import { useWallet } from '../store/useWalletStore';
+import { formatDateGroupHeader, formatMoney } from '../utils/format';
+import { IvyIcon } from './IvyIcon';
+
+interface TransactionListProps {
+  transactions: Transaction[];
+  onSelect: (trn: Transaction) => void;
+  selectable?: boolean;
+  selectedIds?: Set<string>;
+  onToggleSelect?: (id: string) => void;
+  emptyTitle?: string;
+  emptySubtitle?: string;
+  emptyAction?: React.ReactNode;
+}
+
+export const TransactionList: React.FC<TransactionListProps> = ({
+  transactions,
+  onSelect,
+  selectable = false,
+  selectedIds,
+  onToggleSelect,
+  emptyTitle = 'No transactions found',
+  emptySubtitle = 'Add your first income, expense, or transfer to see it here.',
+  emptyAction,
+}) => {
+  const { data } = useWallet();
+  const accMap = useMemo(() => new Map(data.accounts.map((a) => [a.id, a])), [data.accounts]);
+  const catMap = useMemo(() => new Map(data.categories.map((c) => [c.id, c])), [data.categories]);
+
+  const groups = useMemo(() => {
+    const map = new Map<string, { iso: string; items: Transaction[]; dayNet: number }>();
+    for (const t of transactions) {
+      const d = new Date(t.dateTime);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      if (!map.has(key)) map.set(key, { iso: t.dateTime, items: [], dayNet: 0 });
+      const g = map.get(key)!;
+      g.items.push(t);
+      if (t.type === 'INCOME') g.dayNet += t.amount;
+      else if (t.type === 'EXPENSE') g.dayNet -= t.amount;
+    }
+    return Array.from(map.entries()).map(([key, val]) => ({ key, ...val }));
+  }, [transactions]);
+
+  if (transactions.length === 0) {
+    return (
+      <div className="py-12 px-4 text-center rounded-xl border border-dashed border-[#CBCBD6] dark:border-[#303033]">
+        <p className="text-sm font-semibold text-[#09090A] dark:text-[#FAFAFC]">{emptyTitle}</p>
+        <p className="mt-1 text-xs text-[#74747A]">{emptySubtitle}</p>
+        {emptyAction && <div className="mt-4">{emptyAction}</div>}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {groups.map((group) => {
+        const header = formatDateGroupHeader(group.iso);
+        return (
+          <div key={group.key}>
+            <div className="flex items-baseline justify-between pb-2 mb-1 border-b border-[#EBEBF0] dark:border-[#242428]">
+              <div className="flex items-baseline gap-2">
+                <span className="text-xs font-bold text-[#09090A] dark:text-[#FAFAFC]">{header.label}</span>
+                <span className="text-xs text-[#74747A]">{header.sub}</span>
+              </div>
+              <span
+                className={`text-xs font-mono tabular-nums font-semibold ${
+                  group.dayNet > 0 ? 'text-[#12B880]' : 'text-[#74747A]'
+                }`}
+              >
+                {formatMoney(group.dayNet, data.settings.currency, {
+                  showDecimals: data.features.showDecimalNumber,
+                  hideBalance: data.settings.hideBalance,
+                  showSign: true,
+                })}
+              </span>
+            </div>
+
+            <div className="divide-y divide-[#EBEBF0]/70 dark:divide-[#1F1F23]">
+              {group.items.map((t) => {
+                const acc = accMap.get(t.accountId);
+                const toAcc = t.toAccountId ? accMap.get(t.toAccountId) : undefined;
+                const hasSplits = Boolean(t.splits && t.splits.length > 0);
+                const primaryCatId = hasSplits ? t.splits?.[0]?.categoryId : t.categoryId;
+                const cat = primaryCatId ? catMap.get(primaryCatId) : undefined;
+                const displayTitle =
+                  t.title ||
+                  (t.type === 'TRANSFER'
+                    ? `${acc?.name ?? 'Account'} to ${toAcc?.name ?? 'Account'}`
+                    : cat?.name || (t.type === 'INCOME' ? 'Income' : 'Expense'));
+
+                const color =
+                  t.type === 'TRANSFER' ? '#5C3DF5' : cat?.color ?? (t.type === 'INCOME' ? '#12B880' : '#F53D3D');
+                const isSelected = Boolean(selectedIds?.has(t.id));
+
+                return (
+                  <div key={t.id} className="flex items-center gap-2">
+                    {selectable && onToggleSelect && (
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => onToggleSelect(t.id)}
+                        aria-label={`Select ${displayTitle}`}
+                        className="w-4 h-4 accent-[#5C3DF5] shrink-0 cursor-pointer"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => (selectable && onToggleSelect ? onToggleSelect(t.id) : onSelect(t))}
+                      className={`flex-1 min-w-0 flex items-center justify-between gap-3 py-3 px-2 -mx-2 rounded-lg text-left transition-colors ${
+                        isSelected
+                          ? 'bg-[#5C3DF5]/10'
+                          : 'hover:bg-[#EBEBF0]/45 dark:hover:bg-[#1C1C1F]/80'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 text-white"
+                          style={{ backgroundColor: color }}
+                        >
+                          {t.type === 'TRANSFER' ? (
+                            <ArrowLeftRight className="w-4 h-4" />
+                          ) : hasSplits ? (
+                            <Split className="w-4 h-4" />
+                          ) : cat ? (
+                            <IvyIcon name={cat.icon} className="w-4 h-4" />
+                          ) : t.type === 'INCOME' ? (
+                            <ArrowDownLeft className="w-4 h-4" />
+                          ) : (
+                            <ArrowUpRight className="w-4 h-4" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <p className="text-sm font-semibold text-[#09090A] dark:text-[#FAFAFC] truncate">
+                              {displayTitle}
+                            </p>
+                            {t.attachments && t.attachments.length > 0 && (
+                              <span
+                                className="inline-flex items-center gap-0.5 text-[10px] font-mono text-[#74747A] shrink-0"
+                                title={`${t.attachments.length} attachment(s)`}
+                              >
+                                <Paperclip className="w-3 h-3" />
+                                {t.attachments.length}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 text-xs text-[#74747A] truncate">
+                            <span
+                              className="font-medium"
+                              style={
+                                data.features.showAccountColorsInTransactions && acc
+                                  ? { color: acc.color }
+                                  : undefined
+                              }
+                            >
+                              {acc?.name ?? 'Account'}
+                            </span>
+                            {t.type === 'TRANSFER' && toAcc && (
+                              <>
+                                <span aria-hidden="true">→</span>
+                                <span>{toAcc.name}</span>
+                              </>
+                            )}
+                            {t.type !== 'TRANSFER' && hasSplits && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-[#5C3DF5] font-medium">
+                                  Split ({t.splits!.length})
+                                </span>
+                              </>
+                            )}
+                            {t.type !== 'TRANSFER' && !hasSplits && cat && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{cat.name}</span>
+                              </>
+                            )}
+                            {t.tags && t.tags.length > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono text-[#5C3DF5] truncate">
+                                  {t.tags.map((tg) => `#${tg}`).join(' ')}
+                                </span>
+                              </>
+                            )}
+                            {t.description && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="truncate">{t.description}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <p
+                          className={`text-sm font-mono tabular-nums font-bold ${
+                            t.type === 'INCOME'
+                              ? 'text-[#12B880]'
+                              : t.type === 'EXPENSE'
+                              ? 'text-[#09090A] dark:text-[#FAFAFC]'
+                              : 'text-[#5C3DF5]'
+                          }`}
+                        >
+                          {t.type === 'INCOME' ? '+' : t.type === 'EXPENSE' ? '-' : ''}
+                          {formatMoney(t.amount, acc?.currency ?? data.settings.currency, {
+                            showDecimals: data.features.showDecimalNumber,
+                            hideBalance: data.settings.hideBalance,
+                          })}
+                        </p>
+                        {t.type === 'TRANSFER' && toAcc && acc?.currency !== toAcc.currency && (
+                          <p className="text-[11px] font-mono tabular-nums text-[#74747A]">
+                            → {formatMoney(t.toAmount ?? t.amount, toAcc.currency, {
+                              showDecimals: data.features.showDecimalNumber,
+                              hideBalance: data.settings.hideBalance,
+                            })}
+                          </p>
+                        )}
+                      </div>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+};

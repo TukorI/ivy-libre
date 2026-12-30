@@ -1,0 +1,100 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-ivy-purple: #5C3DF5;
+  --color-ivy-purple-light: #9987F5;
+  --color-ivy-purple-dark: #4D33CC;
+  --color-ivy-green: #12B880;
+  --color-ivy-green-light: #5AE0B4;
+  --color-ivy-green-dark: #0C7A56;
+  --color-ivy-red: #F53D3D;
+  --color-ivy-red-light: #F56262;
+  --color-ivy-red-dark: #CC3333;
+  --color-ivy-orange: #F57A3D;
+  --color-ivy-yellow: #F5D018;
+  --color-ivy-blue: #3193F5;
+  --color-ivy-pink: #F53D99;
+
+  --color-ivy-white: #FAFAFC;
+  --color-ivy-extra-light-gray: #EBEBF0;
+  --color-ivy-light-gray: #CBCBD6;
+  --color-ivy-gray: #74747A;
+  --color-ivy-dark-gray: #303033;
+  --color-ivy-extra-dark-gray: #1C1C1F;
+  --color-ivy-black: #09090A;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  .amoled,
+  .amoled body {
+    background-color: #000000;
+  }
+
+  .amoled .surface-card {
+    background-color: #0A0A0B;
+    border-color: #1F1F23;
+  }
+
+  .amoled .surface-sidebar {
+    background-color: #000000;
+    border-color: #1A1A1E;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(116, 116, 122, 0.25);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(116, 116, 122, 0.45);
+}
+
+@media print {
+  aside,
+  header,
+  nav,
+  .no-print {
+    display: none !important;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #09090A !important;
+  }
+
+  .surface-card {
+    background: #ffffff !important;
+    border-color: #d4d4d8 !important;
+    break-inside: avoid;
+  }
+
+  .print-only-report {
+    display: block !important;
+  }
+}
+
