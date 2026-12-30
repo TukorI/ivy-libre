@@ -1,44 +1,40 @@
-# Ivy Libre (Web — FOSS Rewrite)
+# Ivy Libre (DE / AT / CH) – Kostenloses & Tracking-freies Haushaltsbuch (FOSS)
 
-A free, open-source, tracking-free **React + TypeScript + Tailwind CSS** rewrite of **Ivy Wallet / Ivy Libre**, designed to run completely locally in your browser with zero proprietary services.
+Ivy Libre ist ein zu 100 % freies, quelloffenes (FOSS) und datenschutzfreundliches Haushaltsbuch für Deutschland, Österreich und die Schweiz. Es läuft vollständig offline in deinem Browser und speichert deine Finanzdaten verschlüsselt auf deinem Gerät – ohne Cloud-Zwang, ohne Werbung und ohne Tracking.
 
-## Privacy & FOSS Status
+👉 **[🚀 Live Demo im Browser ausprobieren](https://ivy-libre.ai.studio)**
 
-All proprietary and non-FOSS components from the original Android project have been removed:
-- No Firebase (Crashlytics, Firestore, Analytics)
-- No Google Services (`google-services.json`, Play Services, OAuth)
-- No Play Store / Fastlane release tooling
-- No telemetry, ads, polls, or external font CDNs
-- All financial data is stored exclusively in your browser's `localStorage`
+---
 
-The only optional external request is the manual **Sync EUR Rates** button inside **Exchange Rates** (using the open `currency-api` EUR feed).
+## 🌿 100% FOSS & Datenschutz-Garantie
+- **Keine Telemetrie / Keine Tracker**: Deine Daten bleiben auf deinem Gerät in lokaler IndexedDB & localStorage.
+- **Keine Abos**: Komplett kostenlos und quelloffen (GPL-3.0).
+- **DACH-Optimiert**: Vorkonfiguriert für Regionen Deutschland, Österreich und Schweiz (EUR/CHF, Kategorien für REWE, Billa, Spar, Hofer, Migros, Coop, ÖBB, SBB, Sparkasse, ING, DKB, Georg/Erste Bank uvm.).
 
-## Included Features
+---
 
-- **Overview**: Total balance, customizable buffer goal, monthly income/expense summary, upcoming/overdue planned payment actions, top spending donut chart, and recent entries
-- **Accounts**: Multi-currency wallets, compact mode, include-in-balance toggle, starting balance, and period stats
-- **Transactions**: Income, Expense, and cross-currency Transfer entries with an inline expression calculator (`45 + 12.5`), title suggestions, live search, and multi-filter ledger
-- **Analytics & Reports**: Interactive category donut chart (Expenses / Income), 6-month cashflow bar chart, and filtered CSV export
-- **Budgets**: Total, single-category, and multi-category spending caps with live progress bars
-- **Categories**: Custom colors/icons, compact mode, optional search bar, and A–Z sorting
-- **Loans**: Lent & Borrowed tracker with repayment/increase/interest history and optional linked transaction logging
-- **Planned Payments**: One-time and recurring rules (`DAY`, `WEEK`, `MONTH`, `YEAR`) with Pay/Get and Skip actions
-- **Exchange Rates**: Offline-first rates with manual overrides and opt-in EUR rate sync
-- **Settings & Data Portability**: Light / Dark / AMOLED Black / System Auto themes, interface feature toggles, **Ivy CSV Import/Export** (15-column schema), and full **JSON Backup/Restore**
+## ✨ Neue Game-Changer Features
+1. **Lokaler OCR-Belegscanner**: Scanne Kassenbons, Rechnungen oder Fahrkarten direkt im Browser (100% lokal, ohne externe KI-Server) und konvertiere sie automatisch in Buchungen.
+2. **Einrichtungs-Assistent (DE / AT / CH)**: Wähle beim ersten Start deine Region, Währung und richte deine Giro-, Tagesgeld- und Spar-Konten mit Startguthaben ein.
+3. **Monatsrückblick & Finanzcoach**: Erhalte smarte Spar-Tipps, verfolge deine Sparquote und unterstütze das Projekt flexibel per Kaffeebons-Spende.
+4. **Erweiterte SEO & Rich Snippets**: Perfekt optimiert für Suchmaschinen (Google, Bing) mit Schema.org SoftwareApplication- und FAQ-Daten.
 
-## Running Locally
+---
+
+## 🚀 Lokales Starten & Entwickeln
 
 ```bash
+# Abhängigkeiten installieren
 npm install
+
+# Entwicklungsserver starten (Port 3000)
 npm run dev
-```
 
-App listens on port `3000`. Build for production with:
-
-```bash
+# Für Produktion bauen
 npm run build
 ```
 
-## License
+---
 
-Licensed under **GPL-3.0**. See [LICENSE](./LICENSE).
+## 📜 Lizenz
+Lizenziert unter **GPL-3.0**. See [LICENSE](./LICENSE).
