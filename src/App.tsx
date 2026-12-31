@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   CalendarClock,
-  Coffee,
   FlaskConical,
   HandCoins,
   Home,
@@ -271,11 +270,6 @@ const AppContent: React.FC = () => {
     updateSettings({ language: lang === 'de' ? 'en' : 'de' });
   };
 
-  const safeSupportUrl =
-    data.settings.supportUrl && /^https?:\/\/.+/i.test(data.settings.supportUrl.trim())
-      ? data.settings.supportUrl.trim()
-      : null;
-
   return (
     <>
       <div
@@ -373,17 +367,6 @@ const AppContent: React.FC = () => {
           </nav>
 
           <div className="px-3 py-3 border-t border-[#EBEBF0] dark:border-[#222226] space-y-1.5">
-            {safeSupportUrl && (
-              <a
-                href={safeSupportUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold text-[#F57A3D] bg-[#F57A3D]/10 hover:bg-[#F57A3D]/15 transition-colors"
-              >
-                <span>{isDe ? 'Kaffee ausgeben' : 'Buy Me a Coffee'}</span>
-                <Coffee className="w-4 h-4 shrink-0" />
-              </a>
-            )}
             <PWAInstallButton compact />
             {hasPin && (
               <button
@@ -483,18 +466,6 @@ const AppContent: React.FC = () => {
                   <Moon className="w-4 h-4" />
                 )}
               </button>
-              {safeSupportUrl && (
-                <a
-                  href={safeSupportUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title={isDe ? 'Kaffee ausgeben' : 'Buy Me a Coffee'}
-                  aria-label={isDe ? 'Kaffee ausgeben' : 'Buy Me a Coffee'}
-                  className="p-2 rounded-lg text-[#F57A3D] hover:bg-[#F57A3D]/10"
-                >
-                  <Coffee className="w-4 h-4" />
-                </a>
-              )}
               {hasPin && (
                 <button
                   type="button"

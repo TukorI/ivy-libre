@@ -5,8 +5,6 @@ import {
   Trash2,
   ShieldCheck,
   Lock,
-  Coffee,
-  ExternalLink,
   Sparkles,
   Fingerprint,
   KeyRound,
@@ -24,9 +22,7 @@ import { BankCsvImportModal } from '../components/BankCsvImportModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { useT } from '../i18n/translations';
 
-function isSafeHttpUrl(url: string): boolean {
-  return /^https?:\/\/.+/i.test(url.trim());
-}
+
 
 interface SettingsViewProps {
   onOpenOnboarding?: () => void;
@@ -124,15 +120,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
   const [togglingVault, setTogglingVault] = useState(false);
   const [webauthnSupported, setWebauthnSupported] = useState(false);
   const [enrollingBio, setEnrollingBio] = useState(false);
-  const [supportUrlDraft, setSupportUrlDraft] = useState(data.settings.supportUrl ?? '');
   const [ocrStatus, setOcrStatus] = useState<OcrCacheStatus | null>(null);
   const [prewarmingOcr, setPrewarmingOcr] = useState(false);
   const [ocrPrewarmPct, setOcrPrewarmPct] = useState(0);
   const jsonInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    setSupportUrlDraft(data.settings.supportUrl ?? '');
-  }, [data.settings.supportUrl]);
 
   useEffect(() => {
     isWebAuthnPlatformAvailable().then(setWebauthnSupported).catch(() => setWebauthnSupported(false));
@@ -257,21 +248,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
     }
   };
 
-  const handleSaveSupportUrl = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = supportUrlDraft.trim();
-    if (!trimmed) {
-      updateSettings({ supportUrl: '' });
-      notify(isDe ? 'Unterstützer-Link entfernt' : 'Support link cleared', 'info');
-      return;
-    }
-    if (!isSafeHttpUrl(trimmed)) {
-      notify(isDe ? 'Bitte eine gültige https:// URL eingeben' : 'Please enter a valid https:// or http:// URL', 'error');
-      return;
-    }
-    updateSettings({ supportUrl: trimmed });
-    notify(isDe ? 'Unterstützer-Link gespeichert' : 'Support link saved', 'success');
-  };
+
 
   const handleExportCsv = () => {
     const csv = exportTransactionsToCsv(data.transactions, data.accounts, data.categories);
@@ -947,59 +924,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
         </div>
       </section>
 
-      {/* Buy Me a Coffee / Supporter Link */}
-      <section className="surface-card rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] p-5 space-y-3">
-        <div className="flex items-center gap-2">
-          <Coffee className="w-4 h-4 text-[#F57A3D]" />
-          <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">
-            {isDe ? 'Buy Me a Coffee / Unterstützer-Link' : 'Buy Me a Coffee / Support Link'}
-          </h2>
-        </div>
-        <p className="text-xs text-[#74747A]">
-          {isDe
-            ? 'Hinterlege deinen eigenen Buy-Me-a-Coffee- oder GitHub-Sponsors-Link, um ihn optional in der Seitenleiste anzuzeigen.'
-            : 'Add your own Buy Me a Coffee or GitHub Sponsors URL to show an optional support link in the sidebar.'}
-        </p>
-        <form onSubmit={handleSaveSupportUrl} className="flex flex-wrap items-center gap-2">
-          <input
-            type="url"
-            value={supportUrlDraft}
-            onChange={(e) => setSupportUrlDraft(e.target.value)}
-            placeholder="https://buymeacoffee.com/yourname"
-            className="flex-1 min-w-[220px] px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm"
-          />
-          <button
-            type="submit"
-            className="px-4 py-2 rounded-lg text-xs font-semibold bg-[#09090A] dark:bg-[#FAFAFC] text-white dark:text-[#09090A] hover:opacity-90"
-          >
-            {isDe ? 'Speichern' : 'Save'}
-          </button>
-          {data.settings.supportUrl && (
-            <button
-              type="button"
-              onClick={() => {
-                setSupportUrlDraft('');
-                updateSettings({ supportUrl: '' });
-              }}
-              className="px-3 py-2 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] text-[#74747A] hover:text-[#09090A] dark:hover:text-[#FAFAFC]"
-            >
-              {isDe ? 'Entfernen' : 'Clear'}
-            </button>
-          )}
-        </form>
-        {data.settings.supportUrl && isSafeHttpUrl(data.settings.supportUrl) && (
-          <a
-            href={data.settings.supportUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F57A3D] hover:underline"
-          >
-            <Coffee className="w-3.5 h-3.5" />
-            {data.settings.supportUrl}
-            <ExternalLink className="w-3 h-3" />
-          </a>
-        )}
-      </section>
+
 
       <BankCsvImportModal open={csvModalOpen} onClose={() => setCsvModalOpen(false)} />
     </div>

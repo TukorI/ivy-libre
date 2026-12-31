@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sparkles, Trophy, Coffee, Heart, CheckCircle2, AlertTriangle, Info } from 'lucide-react';
+import { Sparkles, Trophy, CheckCircle2, AlertTriangle, Info } from 'lucide-react';
 import { Modal } from './Modal';
 import { useWallet } from '../store/useWalletStore';
 import { computePeriodStats } from '../utils/math';
@@ -25,12 +25,6 @@ export const MonthlyWrapUpModal: React.FC<MonthlyWrapUpModalProps> = ({ open, on
     showDecimals: data.features.showDecimalNumber,
     hideBalance: data.settings.hideBalance,
   };
-
-  // Respect user-configured support URL without forcing a hardcoded fallback when cleared
-  const supportUrl =
-    data.settings.supportUrl && /^https?:\/\/.+/i.test(data.settings.supportUrl.trim())
-      ? data.settings.supportUrl.trim()
-      : null;
 
   const isPositive = hasActivity && stats.net >= 0;
   const isNegative = hasActivity && stats.net < 0;
@@ -151,35 +145,7 @@ export const MonthlyWrapUpModal: React.FC<MonthlyWrapUpModalProps> = ({ open, on
           </div>
         </div>
 
-        {/* Optional Support Banner (only rendered when supportUrl is set) */}
-        {supportUrl && (
-          <div className="p-4 rounded-xl border border-[#12B880]/30 bg-gradient-to-br from-[#12B880]/10 via-transparent to-transparent space-y-3">
-            <div className="flex items-center gap-2.5">
-              <span className="w-8 h-8 rounded-lg bg-[#12B880] text-white flex items-center justify-center font-bold">
-                <Heart className="w-4 h-4 fill-white" />
-              </span>
-              <div>
-                <p className="text-xs font-bold text-[#09090A] dark:text-[#FAFAFC]">
-                  {isDe ? 'Unterstütze freie Open-Source Software (FOSS)' : 'Support Independent Open Source (FOSS)'}
-                </p>
-                <p className="text-[11px] text-[#12B880] font-medium">
-                  {isDe ? 'Keine Werbung, kein Abo, 100 % Privatsphäre.' : 'No ads, no subscription, 100% privacy.'}
-                </p>
-              </div>
-            </div>
-            <div className="pt-1">
-              <a
-                href={supportUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold bg-[#12B880] text-white hover:bg-[#0F9E6C] transition-colors shadow-xs"
-              >
-                <Coffee className="w-4 h-4" />
-                {isDe ? 'Kaffee ausgeben / Unterstützen' : 'Buy Us a Coffee / Support'}
-              </a>
-            </div>
-          </div>
-        )}
+
 
         <div className="pt-2 flex justify-end">
           <button
