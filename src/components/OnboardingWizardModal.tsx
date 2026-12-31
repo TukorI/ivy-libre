@@ -1,12 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
-  Banknote,
   Check,
-  CreditCard,
-  Landmark,
-  PiggyBank,
-  RotateCcw,
+  FlaskConical,
   Sparkles,
   Upload,
   Wallet,
@@ -15,6 +11,7 @@ import { COMMON_CURRENCIES, type Account, type IvyWalletData, type Transaction }
 import { useWallet } from '../store/useWalletStore';
 import { Modal } from './Modal';
 import { useT } from '../i18n/translations';
+import { generateId } from '../utils/math';
 
 interface OnboardingWizardModalProps {
   open: boolean;
@@ -95,7 +92,7 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
   onClose,
   onOpenCsvImport,
 }) => {
-  const { data, replaceAllData, updateSettings, notify } = useWallet();
+  const { data, replaceAllData, updateSettings, enterDemoMode, notify } = useWallet();
   const { lang } = useT();
   const isDe = lang === 'de';
 
@@ -121,6 +118,13 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
     }))
   );
 
+  // Always reset to CHOICE step whenever wizard reopens
+  useEffect(() => {
+    if (open) {
+      setStep('CHOICE');
+    }
+  }, [open]);
+
   const applyRegion = (r: DachRegion) => {
     setSelectedRegion(r);
     const reg = REGION_PRESETS[r];
@@ -141,9 +145,9 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
     setPresets((prev) => prev.map((p) => ({ ...p, currency: newCurr })));
   };
 
-  const handleKeepSample = () => {
+  const handleStartDemoSandbox = () => {
     updateSettings({ onboardingDismissed: true });
-    notify(isDe ? 'Beispieldaten beibehalten' : 'Sample data kept', 'info');
+    enterDemoMode();
     onClose();
   };
 
@@ -154,26 +158,35 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
       return;
     }
 
-    const newAccounts: Account[] = activePresets.map((p, idx) => ({
-      id: p.id,
-      name: p.name.trim(),
-      currency: p.currency,
-      color: p.color,
-      icon: p.icon,
-      includeInBalance: true,
-      orderNum: idx,
-    }));
-
-    const newTransactions: Transaction[] = [];
     const nowIso = new Date().toISOString();
+    const hasExistingData = data.accounts.length > 0 || data.transactions.length > 0;
+    const existingAccountNames = new Set(data.accounts.map((a) => a.name.toLowerCase()));
 
-    for (const p of activePresets) {
+    const newAccounts: Account[] = [];
+    const newTransactions: Transaction[] = [];
+
+    for (let idx = 0; idx < activePresets.length; idx++) {
+      const p = activePresets[idx];
+      if (hasExistingData && existingAccountNames.has(p.name.trim().toLowerCase())) {
+        continue;
+      }
+      const newAccId = hasExistingData ? generateId() : p.id;
+      newAccounts.push({
+        id: newAccId,
+        name: p.name.trim(),
+        currency: p.currency,
+        color: p.color,
+        icon: p.icon,
+        includeInBalance: true,
+        orderNum: data.accounts.length + newAccounts.length,
+      });
+
       const num = parseFloat(p.balance);
       if (Number.isFinite(num) && num !== 0) {
         newTransactions.push({
-          id: `init-${p.id}`,
+          id: generateId(),
           type: num > 0 ? 'INCOME' : 'EXPENSE',
-          accountId: p.id,
+          accountId: newAccId,
           amount: Math.abs(num),
           title: isDe ? 'Startguthaben' : 'Opening Balance',
           dateTime: nowIso,
@@ -183,17 +196,13 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
 
     const bufNum = Math.max(0, parseFloat(bufferGoal) || 0);
 
-    const freshData: IvyWalletData = {
+    // Non-destructive: preserve existing records when wizard is launched later from Settings!
+    const mergedData: IvyWalletData = {
       ...data,
       version: 3,
       updatedAt: nowIso,
-      accounts: newAccounts,
-      transactions: newTransactions,
-      budgets: [],
-      savingGoals: [],
-      loans: [],
-      loanRecords: [],
-      plannedPaymentRules: [],
+      accounts: hasExistingData ? [...data.accounts, ...newAccounts] : newAccounts,
+      transactions: hasExistingData ? [...newTransactions, ...data.transactions] : newTransactions,
       settings: {
         ...data.settings,
         name: walletName.trim() || REGION_PRESETS[selectedRegion].name,
@@ -203,11 +212,11 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
       },
     };
 
-    replaceAllData(freshData);
+    replaceAllData(mergedData);
     notify(
       isDe
-        ? `Bereit! ${newAccounts.length} Konten für ${selectedRegion === 'AT' ? 'Österreich' : selectedRegion === 'CH' ? 'die Schweiz' : 'den DACH-Raum'} eingerichtet.`
-        : `Ready! ${newAccounts.length} accounts configured.`,
+        ? `Bereit! ${newAccounts.length} Konto/Konten eingerichtet.`
+        : `Ready! ${newAccounts.length} account(s) configured.`,
       'success'
     );
     onClose();
@@ -216,7 +225,10 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={() => {
+        updateSettings({ onboardingDismissed: true });
+        onClose();
+      }}
       title={isDe ? 'Einrichtungs-Assistent (DE / AT / CH)' : 'Setup Wizard (DE / AT / CH)'}
       maxWidth="max-w-xl"
     >
@@ -230,8 +242,8 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
               </p>
               <p className="text-[#74747A]">
                 {isDe
-                  ? 'Optimiert für Deutschland, Österreich und die Schweiz – 100 % werbefrei und lokal in deinem Browser.'
-                  : 'Zero tracking, zero ads, tailored for DACH region. How would you like to start?'}
+                  ? 'Optimiert für Deutschland, Österreich und die Schweiz – 100 % werbefrei, offline-fähig und lokal in deinem Browser.'
+                  : 'Zero tracking, zero ads, offline-first and tailored for DACH. How would you like to start?'}
               </p>
             </div>
           </div>
@@ -247,12 +259,12 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
               </div>
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC] group-hover:text-[#5C3DF5] flex items-center justify-between">
-                  <span>{isDe ? 'Eigenes Wallet sauber einrichten (DE / AT / CH)' : 'Set up your own clean wallet'}</span>
+                  <span>{isDe ? 'Eigene Konten sauber einrichten (DE / AT / CH)' : 'Set up your own clean accounts'}</span>
                   <ArrowRight className="w-4 h-4 opacity-0 group-hover:opacity-100 transition-opacity" />
                 </p>
                 <p className="text-xs text-[#74747A] mt-1">
                   {isDe
-                    ? 'Wähle deine Region (Deutschland, Österreich oder Schweiz) und lege deine echten Konten & Startguthaben an.'
+                    ? 'Wähle deine Region (Deutschland, Österreich oder Schweiz) und lege deine Konten & Startguthaben an.'
                     : 'Select your region (Germany, Austria, Switzerland) and configure your real accounts & balances.'}
                 </p>
               </div>
@@ -287,20 +299,21 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
 
             <button
               type="button"
-              onClick={handleKeepSample}
-              className="w-full p-4 rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] hover:bg-[#EBEBF0]/40 dark:hover:bg-[#1C1C1F] transition-all text-left flex items-start gap-3.5 group"
+              onClick={handleStartDemoSandbox}
+              className="w-full p-4 rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] hover:border-[#F57A3D] hover:bg-[#F57A3D]/5 transition-all text-left flex items-start gap-3.5 group"
             >
-              <div className="w-9 h-9 rounded-lg bg-[#EBEBF0] dark:bg-[#2A2A2E] text-[#74747A] flex items-center justify-center shrink-0">
-                <RotateCcw className="w-5 h-5" />
+              <div className="w-9 h-9 rounded-lg bg-[#F57A3D]/15 text-[#F57A3D] flex items-center justify-center shrink-0">
+                <FlaskConical className="w-5 h-5" />
               </div>
               <div className="flex-1 min-w-0">
-                <p className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">
-                  {isDe ? 'Erstmal Beispieldaten behalten' : 'Keep sample data for now'}
+                <p className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC] group-hover:text-[#F57A3D] flex items-center justify-between">
+                  <span>{isDe ? 'Demo-Sandbox mit realistischen Beispieldaten testen' : 'Explore Sandbox Demo Mode with sample data'}</span>
+                  <ArrowRight className="w-4 h-4 opacity-0 group-hover:opacity-100 transition-opacity" />
                 </p>
                 <p className="text-xs text-[#74747A] mt-1">
                   {isDe
-                    ? 'Erkunde alle Diagramme, Budgets und Filter mit vorgefüllten Test-Buchungen. Du kannst jederzeit in den Einstellungen neu starten.'
-                    : 'Explore all charts, budgets, and filters with pre-filled test entries. You can reset anytime in Settings.'}
+                    ? 'Teste alle Charts, Budgets, Rollover, Simulator & WG-Splits mit vorgefüllten DACH-Beispieldaten – jederzeit mit 1 Klick beendbar, ohne echte Daten zu berühren.'
+                    : 'Explore charts, budgets, rollovers, simulator & WG splits with realistic DACH sample entries. Exit anytime without touching your own data.'}
                 </p>
               </div>
             </button>
@@ -308,7 +321,14 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
         </div>
       ) : (
         <div className="space-y-4">
-          {/* Region Switcher Pills */}
+          {data.transactions.length > 0 && (
+            <div className="p-3 rounded-lg bg-[#12B880]/10 border border-[#12B880]/25 text-xs text-[#12B880] font-medium">
+              {isDe
+                ? 'Deine bestehenden Konten und Buchungen bleiben erhalten – neue ausgewählte Konten werden einfach ergänzt.'
+                : 'Your existing accounts and transactions stay safe — newly selected accounts will simply be added.'}
+            </div>
+          )}
+
           <div>
             <label className="block text-xs font-medium text-[#74747A] mb-1.5">
               {isDe ? 'Region & Vorlage wählen' : 'Select Region & Template'}
@@ -451,7 +471,7 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
               className="px-5 py-2.5 rounded-lg text-xs font-bold bg-[#5C3DF5] text-white hover:bg-[#4D33CC] flex items-center gap-2 shadow-xs"
             >
               <Check className="w-4 h-4" />
-              {isDe ? 'Wallet jetzt anlegen' : 'Create My Wallet'}
+              {isDe ? 'Konten jetzt übernehmen' : 'Apply Accounts'}
             </button>
           </div>
         </div>

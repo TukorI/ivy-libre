@@ -1,13 +1,17 @@
-import React, { useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, Plus, Trash2 } from 'lucide-react';
 import { IVY_PALETTE, type Loan, type LoanRecordType, type LoanType } from '../types';
 import { useWallet } from '../store/useWalletStore';
 import { computeLoanTotals, convertAmount } from '../utils/math';
 import { formatMoney, formatShortDate } from '../utils/format';
 import { Modal } from '../components/Modal';
+import { useT } from '../i18n/translations';
 
 export const LoansView: React.FC = () => {
   const { data, upsertLoan, deleteLoan, addLoanRecord, deleteLoanRecord } = useWallet();
+  const { lang } = useT();
+  const isDe = lang === 'de';
+
   const [tab, setTab] = useState<'ALL' | LoanType>('ALL');
   const [loanModalOpen, setLoanModalOpen] = useState(false);
   const [selectedLoan, setSelectedLoan] = useState<Loan | null>(null);
@@ -26,6 +30,14 @@ export const LoansView: React.FC = () => {
   const [recNote, setRecNote] = useState('');
   const [createLinkedTrn, setCreateLinkedTrn] = useState(true);
 
+  useEffect(() => {
+    if (!accountId && data.accounts.length > 0) {
+      setAccountId(data.accounts[0].id);
+    } else if (accountId && !data.accounts.some((a) => a.id === accountId)) {
+      setAccountId(data.accounts[0]?.id ?? '');
+    }
+  }, [data.accounts, accountId]);
+
   const visibleLoans = data.loans.filter((l) => tab === 'ALL' || l.type === tab);
 
   const totalLentRemaining = data.loans
@@ -43,8 +55,8 @@ export const LoansView: React.FC = () => {
       return sum + convertAmount(rem, acc?.currency ?? data.settings.currency, data.settings.currency, data.exchangeRates);
     }, 0);
 
-  const fmt = (val: number) =>
-    formatMoney(val, data.settings.currency, {
+  const fmt = (val: number, curr = data.settings.currency) =>
+    formatMoney(val, curr, {
       showDecimals: data.features.showDecimalNumber,
       hideBalance: data.settings.hideBalance,
     });
@@ -91,6 +103,22 @@ export const LoansView: React.FC = () => {
     setRecInterest(false);
   };
 
+  const handleSettleLoan = (loan: Loan, remaining: number) => {
+    if (remaining <= 0) return;
+    addLoanRecord(
+      {
+        loanId: loan.id,
+        amount: Math.round(remaining * 100) / 100,
+        loanRecordType: 'DECREASE',
+        interest: false,
+        note: isDe ? 'Vollständig ausgeglichen' : 'Settled in full',
+        accountId: loan.accountId ?? data.accounts[0]?.id,
+        dateTime: new Date().toISOString(),
+      },
+      createLinkedTrn
+    );
+  };
+
   const activeLoan = selectedLoan ? data.loans.find((l) => l.id === selectedLoan.id) ?? null : null;
   const activeRecords = activeLoan
     ? data.loanRecords.filter((r) => r.loanId === activeLoan.id).sort((a, b) => b.dateTime.localeCompare(a.dateTime))
@@ -100,17 +128,23 @@ export const LoansView: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-[#09090A] dark:text-[#FAFAFC]">Loans</h1>
+          <h1 className="text-xl font-bold tracking-tight text-[#09090A] dark:text-[#FAFAFC]">
+            {isDe ? 'Darlehen & WG-Split' : 'Loans & Shared Splits'}
+          </h1>
           <p className="text-xs text-[#74747A] mt-0.5">
-            Lent remaining{' '}
+            {isDe ? 'Verliehen offen' : 'Lent remaining'}{' '}
             <span className="font-mono tabular-nums font-semibold text-[#12B880]">{fmt(totalLentRemaining)}</span>
-            {' · Borrowed remaining '}
+            {isDe ? ' · Geliehen offen ' : ' · Borrowed remaining '}
             <span className="font-mono tabular-nums font-semibold text-[#F53D3D]">{fmt(totalBorrowRemaining)}</span>
           </p>
         </div>
         <div className="flex items-center gap-2">
           <div className="inline-flex rounded-lg bg-[#EBEBF0]/70 dark:bg-[#1C1C1F] p-0.5 text-xs font-semibold">
-            {([['ALL', 'All'], ['LEND', 'Lent'], ['BORROW', 'Borrowed']] as const).map(([key, label]) => (
+            {([
+              ['ALL', isDe ? 'Alle' : 'All'],
+              ['LEND', isDe ? 'Verliehen' : 'Lent'],
+              ['BORROW', isDe ? 'Geliehen' : 'Borrowed'],
+            ] as const).map(([key, label]) => (
               <button
                 key={key}
                 type="button"
@@ -129,21 +163,29 @@ export const LoansView: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC] whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
-            Add Loan
+            {isDe ? 'Neuer Eintrag' : 'Add Loan'}
           </button>
         </div>
       </div>
 
       {visibleLoans.length === 0 ? (
         <div className="py-16 px-4 text-center rounded-xl border border-dashed border-[#CBCBD6] dark:border-[#303033]">
-          <p className="text-sm font-semibold text-[#09090A] dark:text-[#FAFAFC]">No loans yet</p>
-          <p className="mt-1 text-xs text-[#74747A]">Track money you’ve lent out or borrowed with installment history.</p>
+          <p className="text-sm font-semibold text-[#09090A] dark:text-[#FAFAFC]">
+            {isDe ? 'Noch keine offenen Forderungen' : 'No loans yet'}
+          </p>
+          <p className="mt-1 text-xs text-[#74747A]">
+            {isDe
+              ? 'Verwalte verliehenes Geld, Schulden oder geteilte WG-/Partner-Ausgaben (automatisch über Buchungen teilbar).'
+              : 'Track money you’ve lent out, borrowed, or split with roommates/partners.'}
+          </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {visibleLoans.map((loan) => {
             const totals = computeLoanTotals(loan, data.loanRecords);
             const isLend = loan.type === 'LEND';
+            const linkedAcc = loan.accountId ? data.accounts.find((a) => a.id === loan.accountId) : undefined;
+            const loanCurrency = linkedAcc?.currency ?? data.settings.currency;
             return (
               <button
                 key={loan.id}
@@ -156,22 +198,23 @@ export const LoansView: React.FC = () => {
                     <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">{loan.name}</h2>
                     <p className="text-xs text-[#74747A] mt-0.5">
                       <span className={isLend ? 'text-[#12B880] font-semibold' : 'text-[#F53D3D] font-semibold'}>
-                        {isLend ? 'Lent' : 'Borrowed'}
+                        {isLend ? (isDe ? 'Verliehen' : 'Lent') : isDe ? 'Geliehen' : 'Borrowed'}
                       </span>
                       {loan.dateTime ? ` · ${formatShortDate(loan.dateTime)}` : ''}
+                      {linkedAcc ? ` · ${linkedAcc.name}` : ''}
                     </p>
                   </div>
                   <span className="text-xs font-mono tabular-nums text-[#74747A]">
-                    {totals.progress.toFixed(0)}% paid
+                    {totals.progress.toFixed(0)}% {isDe ? 'beglichen' : 'paid'}
                   </span>
                 </div>
 
                 <div className="mt-4 flex items-baseline justify-between">
                   <span className="text-xl font-extrabold font-mono tabular-nums text-[#09090A] dark:text-[#FAFAFC]">
-                    {fmt(totals.remaining)}
+                    {fmt(totals.remaining, loanCurrency)}
                   </span>
                   <span className="text-xs font-mono tabular-nums text-[#74747A]">
-                    of {fmt(totals.principal)}
+                    {isDe ? 'von' : 'of'} {fmt(totals.principal, loanCurrency)}
                   </span>
                 </div>
 
@@ -189,7 +232,7 @@ export const LoansView: React.FC = () => {
       )}
 
       {/* Create Loan Modal */}
-      <Modal open={loanModalOpen} onClose={() => setLoanModalOpen(false)} title="Add Loan">
+      <Modal open={loanModalOpen} onClose={() => setLoanModalOpen(false)} title={isDe ? 'Darlehen / Forderung anlegen' : 'Add Loan'}>
         <form onSubmit={handleSaveLoan} className="space-y-4">
           <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#EBEBF0]/70 dark:bg-[#1C1C1F]">
             {(['LEND', 'BORROW'] as const).map((t) => (
@@ -205,7 +248,7 @@ export const LoansView: React.FC = () => {
                     : 'text-[#74747A]'
                 }`}
               >
-                {t === 'LEND' ? 'I Lent Money' : 'I Borrowed Money'}
+                {t === 'LEND' ? (isDe ? 'Geld verliehen' : 'I Lent Money') : isDe ? 'Geld geliehen' : 'I Borrowed Money'}
               </button>
             ))}
           </div>
@@ -218,12 +261,15 @@ export const LoansView: React.FC = () => {
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Alex — Laptop"
+                placeholder={isDe ? 'z.B. WG — Alex' : 'e.g. Alex — Laptop'}
                 className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#74747A] mb-1.5">Amount</label>
+              <label className="block text-xs font-medium text-[#74747A] mb-1.5">
+                {isDe ? 'Betrag' : 'Amount'} (
+                {(accountId ? data.accounts.find((a) => a.id === accountId)?.currency : undefined) ?? data.settings.currency})
+              </label>
               <input
                 type="number"
                 required
@@ -238,35 +284,41 @@ export const LoansView: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#74747A] mb-1.5">Associated Account</label>
+            <label className="block text-xs font-medium text-[#74747A] mb-1.5">
+              {isDe ? 'Verknüpftes Konto' : 'Associated Account'}
+            </label>
             <select
               value={accountId}
               onChange={(e) => setAccountId(e.target.value)}
               className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm"
             >
               {data.accounts.map((a) => (
-                <option key={a.id} value={a.id}>{a.name} ({a.currency})</option>
+                <option key={a.id} value={a.id}>
+                  {a.name} ({a.currency})
+                </option>
               ))}
             </select>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#74747A] mb-1.5">Note (optional)</label>
+            <label className="block text-xs font-medium text-[#74747A] mb-1.5">
+              {isDe ? 'Notiz (optional)' : 'Note (optional)'}
+            </label>
             <input
               type="text"
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="Repayment schedule or details..."
+              placeholder={isDe ? 'Rückzahlungsplan oder Details...' : 'Repayment schedule or details...'}
               className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm"
             />
           </div>
 
           <div className="flex justify-end gap-2 pt-3 border-t border-[#EBEBF0] dark:border-[#2A2A2E]">
             <button type="button" onClick={() => setLoanModalOpen(false)} className="px-4 py-2 rounded-lg text-xs font-semibold text-[#74747A]">
-              Cancel
+              {isDe ? 'Abbrechen' : 'Cancel'}
             </button>
             <button type="submit" className="px-4 py-2 rounded-lg text-xs font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC]">
-              Save Loan
+              {isDe ? 'Speichern' : 'Save Loan'}
             </button>
           </div>
         </form>
@@ -276,130 +328,168 @@ export const LoansView: React.FC = () => {
       <Modal
         open={Boolean(activeLoan)}
         onClose={() => setSelectedLoan(null)}
-        title={activeLoan ? `${activeLoan.name} (${activeLoan.type === 'LEND' ? 'Lent' : 'Borrowed'})` : 'Loan'}
+        title={
+          activeLoan
+            ? `${activeLoan.name} (${activeLoan.type === 'LEND' ? (isDe ? 'Verliehen' : 'Lent') : isDe ? 'Geliehen' : 'Borrowed'})`
+            : 'Loan'
+        }
       >
-        {activeLoan && (() => {
-          const totals = computeLoanTotals(activeLoan, data.loanRecords);
-          return (
-            <div className="space-y-5">
-              <div className="grid grid-cols-3 gap-3 text-xs pb-4 border-b border-[#EBEBF0] dark:border-[#242428]">
-                <div>
-                  <p className="text-[#74747A]">Principal</p>
-                  <p className="font-mono tabular-nums font-bold text-sm mt-0.5">{fmt(totals.principal)}</p>
-                </div>
-                <div>
-                  <p className="text-[#74747A]">Paid</p>
-                  <p className="font-mono tabular-nums font-bold text-sm text-[#12B880] mt-0.5">{fmt(totals.paid)}</p>
-                </div>
-                <div>
-                  <p className="text-[#74747A]">Remaining</p>
-                  <p className="font-mono tabular-nums font-bold text-sm mt-0.5">{fmt(totals.remaining)}</p>
-                </div>
-              </div>
-
-              <form onSubmit={handleAddRecord} className="space-y-3 pb-4 border-b border-[#EBEBF0] dark:border-[#242428]">
-                <p className="text-xs font-bold text-[#09090A] dark:text-[#FAFAFC]">Add Repayment / Adjustment</p>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="number"
-                    required
-                    min="0.01"
-                    step="0.01"
-                    value={recAmount}
-                    onChange={(e) => setRecAmount(e.target.value)}
-                    placeholder="Amount"
-                    className="px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm font-mono tabular-nums"
-                  />
-                  <select
-                    value={recType}
-                    onChange={(e) => setRecType(e.target.value as LoanRecordType)}
-                    className="px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm"
-                  >
-                    <option value="DECREASE">Repayment (Decrease)</option>
-                    <option value="INCREASE">Add More (Increase)</option>
-                  </select>
-                </div>
-                <input
-                  type="text"
-                  value={recNote}
-                  onChange={(e) => setRecNote(e.target.value)}
-                  placeholder="Note (optional)"
-                  className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm"
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-4">
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input type="checkbox" checked={recInterest} onChange={(e) => setRecInterest(e.target.checked)} className="accent-[#5C3DF5]" />
-                      <span>Interest</span>
-                    </label>
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input type="checkbox" checked={createLinkedTrn} onChange={(e) => setCreateLinkedTrn(e.target.checked)} className="accent-[#5C3DF5]" />
-                      <span>Log transaction</span>
-                    </label>
+        {activeLoan &&
+          (() => {
+            const totals = computeLoanTotals(activeLoan, data.loanRecords);
+            const linkedAcc = activeLoan.accountId ? data.accounts.find((a) => a.id === activeLoan.accountId) : undefined;
+            const loanCurrency = linkedAcc?.currency ?? data.settings.currency;
+            return (
+              <div className="space-y-5">
+                <div className="grid grid-cols-3 gap-3 text-xs pb-4 border-b border-[#EBEBF0] dark:border-[#242428]">
+                  <div>
+                    <p className="text-[#74747A]">{isDe ? 'Gesamt' : 'Principal'}</p>
+                    <p className="font-mono tabular-nums font-bold text-sm mt-0.5">{fmt(totals.principal, loanCurrency)}</p>
                   </div>
-                  <button type="submit" className="px-3 py-1.5 rounded-lg font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC]">
-                    Add Record
-                  </button>
+                  <div>
+                    <p className="text-[#74747A]">{isDe ? 'Beglichen' : 'Paid'}</p>
+                    <p className="font-mono tabular-nums font-bold text-sm text-[#12B880] mt-0.5">{fmt(totals.paid, loanCurrency)}</p>
+                  </div>
+                  <div>
+                    <p className="text-[#74747A]">{isDe ? 'Offen' : 'Remaining'}</p>
+                    <p className="font-mono tabular-nums font-bold text-sm mt-0.5">{fmt(totals.remaining, loanCurrency)}</p>
+                  </div>
                 </div>
-              </form>
 
-              <div className="space-y-2">
-                <p className="text-xs font-bold text-[#09090A] dark:text-[#FAFAFC]">History ({activeRecords.length})</p>
-                {activeRecords.length === 0 ? (
-                  <p className="text-xs text-[#74747A]">No records yet.</p>
-                ) : (
-                  <div className="divide-y divide-[#EBEBF0] dark:divide-[#242428]">
-                    {activeRecords.map((r) => (
-                      <div key={r.id} className="flex items-center justify-between py-2 text-xs">
-                        <div>
-                          <p className="font-semibold text-[#09090A] dark:text-[#FAFAFC]">
-                            {r.interest ? 'Interest' : r.loanRecordType === 'DECREASE' ? 'Repayment' : 'Top-up'}
-                            {r.note ? ` · ${r.note}` : ''}
-                          </p>
-                          <p className="text-[#74747A]">{formatShortDate(r.dateTime)}</p>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className={`font-mono tabular-nums font-bold ${r.loanRecordType === 'DECREASE' ? 'text-[#12B880]' : 'text-[#F53D3D]'}`}>
-                            {r.loanRecordType === 'DECREASE' ? '-' : '+'}{fmt(r.amount)}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => deleteLoanRecord(r.id)}
-                            aria-label="Delete record"
-                            className="p-1 text-[#74747A] hover:text-[#F53D3D]"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                {totals.remaining > 0.005 && (
+                  <div className="flex items-center justify-between gap-2 p-3 rounded-lg bg-[#12B880]/10 border border-[#12B880]/30">
+                    <span className="text-xs text-[#09090A] dark:text-[#FAFAFC] font-medium">
+                      {isDe ? 'Restbetrag direkt als beglichen markieren?' : 'Settle full remaining balance now?'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleSettleLoan(activeLoan, totals.remaining)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-[#12B880] text-white hover:bg-[#0C7A56] whitespace-nowrap"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {isDe ? 'Ausgleichen' : 'Settle'} ({fmt(totals.remaining, loanCurrency)})
+                    </button>
                   </div>
                 )}
-              </div>
 
-              <div className="flex justify-between pt-3 border-t border-[#EBEBF0] dark:border-[#242428]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    deleteLoan(activeLoan.id);
-                    setSelectedLoan(null);
-                  }}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F53D3D] hover:underline"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Delete Loan
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedLoan(null)}
-                  className="px-4 py-1.5 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E]"
-                >
-                  Close
-                </button>
+                <form onSubmit={handleAddRecord} className="space-y-3 pb-4 border-b border-[#EBEBF0] dark:border-[#242428]">
+                  <p className="text-xs font-bold text-[#09090A] dark:text-[#FAFAFC]">
+                    {isDe ? 'Rückzahlung / Anpassung erfassen' : 'Add Repayment / Adjustment'}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="number"
+                      required
+                      min="0.01"
+                      step="0.01"
+                      value={recAmount}
+                      onChange={(e) => setRecAmount(e.target.value)}
+                      placeholder={`${isDe ? 'Betrag' : 'Amount'} (${loanCurrency})`}
+                      className="px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm font-mono tabular-nums"
+                    />
+                    <select
+                      value={recType}
+                      onChange={(e) => setRecType(e.target.value as LoanRecordType)}
+                      className="px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm"
+                    >
+                      <option value="DECREASE">{isDe ? 'Rückzahlung (Reduzieren)' : 'Repayment (Decrease)'}</option>
+                      <option value="INCREASE">{isDe ? 'Aufstocken (Erhöhen)' : 'Add More (Increase)'}</option>
+                    </select>
+                  </div>
+                  <input
+                    type="text"
+                    value={recNote}
+                    onChange={(e) => setRecNote(e.target.value)}
+                    placeholder={isDe ? 'Notiz (optional)' : 'Note (optional)'}
+                    className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-4">
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" checked={recInterest} onChange={(e) => setRecInterest(e.target.checked)} className="accent-[#5C3DF5]" />
+                        <span>{isDe ? 'Zinsen' : 'Interest'}</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" checked={createLinkedTrn} onChange={(e) => setCreateLinkedTrn(e.target.checked)} className="accent-[#5C3DF5]" />
+                        <span>{isDe ? 'Als Buchung erfassen' : 'Log transaction'}</span>
+                      </label>
+                    </div>
+                    <button type="submit" className="px-3 py-1.5 rounded-lg font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC]">
+                      {isDe ? 'Hinzufügen' : 'Add Record'}
+                    </button>
+                  </div>
+                </form>
+
+                <div className="space-y-2">
+                  <p className="text-xs font-bold text-[#09090A] dark:text-[#FAFAFC]">
+                    {isDe ? `Verlauf (${activeRecords.length})` : `History (${activeRecords.length})`}
+                  </p>
+                  {activeRecords.length === 0 ? (
+                    <p className="text-xs text-[#74747A]">{isDe ? 'Noch keine Einträge.' : 'No records yet.'}</p>
+                  ) : (
+                    <div className="divide-y divide-[#EBEBF0] dark:divide-[#242428]">
+                      {activeRecords.map((r) => (
+                        <div key={r.id} className="flex items-center justify-between py-2 text-xs">
+                          <div>
+                            <p className="font-semibold text-[#09090A] dark:text-[#FAFAFC]">
+                              {r.interest
+                                ? isDe
+                                  ? 'Zinsen'
+                                  : 'Interest'
+                                : r.loanRecordType === 'DECREASE'
+                                ? isDe
+                                  ? 'Rückzahlung'
+                                  : 'Repayment'
+                                : isDe
+                                ? 'Aufstockung'
+                                : 'Top-up'}
+                              {r.note ? ` · ${r.note}` : ''}
+                            </p>
+                            <p className="text-[#74747A]">{formatShortDate(r.dateTime)}</p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className={`font-mono tabular-nums font-bold ${r.loanRecordType === 'DECREASE' ? 'text-[#12B880]' : 'text-[#F53D3D]'}`}>
+                              {r.loanRecordType === 'DECREASE' ? '-' : '+'}
+                              {fmt(r.amount, loanCurrency)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => deleteLoanRecord(r.id)}
+                              aria-label="Delete record"
+                              className="p-1 text-[#74747A] hover:text-[#F53D3D]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex justify-between pt-3 border-t border-[#EBEBF0] dark:border-[#242428]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      deleteLoan(activeLoan.id);
+                      setSelectedLoan(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F53D3D] hover:underline"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {isDe ? 'Eintrag löschen' : 'Delete Loan'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedLoan(null)}
+                    className="px-4 py-1.5 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E]"
+                  >
+                    {isDe ? 'Schließen' : 'Close'}
+                  </button>
+                </div>
               </div>
-            </div>
-          );
-        })()}
+            );
+          })()}
       </Modal>
     </div>
   );

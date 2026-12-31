@@ -12,21 +12,35 @@ import {
   XAxis,
   YAxis,
   CartesianGrid,
+  ReferenceLine,
 } from 'recharts';
-import { Download, Printer } from 'lucide-react';
+import { Download, Printer, SlidersHorizontal, AlertTriangle } from 'lucide-react';
 import { useWallet } from '../store/useWalletStore';
-import { convertAmount, computePeriodStats, getTransactionCategoryParts } from '../utils/math';
-import { formatMoney } from '../utils/format';
+import {
+  computeCashflowTimeline,
+  computePeriodStats,
+  convertAmount,
+  getTransactionCategoryParts,
+  isTransactionInPeriod,
+} from '../utils/math';
+import { formatMoney, formatPeriodLabel } from '../utils/format';
 import { downloadFile, exportTransactionsToCsv } from '../utils/csv';
+import { generatePrintableFinancialReport } from '../utils/pdf';
 import { PeriodSelector } from '../components/PeriodSelector';
 import { IvyIcon } from '../components/IvyIcon';
 import { useT } from '../i18n/translations';
 
 export const AnalyticsView: React.FC = () => {
   const { data, period, periodTransactions, notify } = useWallet();
-  const { t } = useT();
+  const { t, lang } = useT();
+  const isDe = lang === 'de';
   const [chartType, setChartType] = useState<'EXPENSE' | 'INCOME'>('EXPENSE');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+
+  // Interactive Cashflow Timeline & What-If Simulator state
+  const [timelineDays, setTimelineDays] = useState<30 | 90>(30);
+  const [whatIfExpense, setWhatIfExpense] = useState<number>(0);
+  const [whatIfDayOffset, setWhatIfDayOffset] = useState<number>(5);
 
   const stats = useMemo(
     () => computePeriodStats(periodTransactions, data.accounts, data.settings.currency, data.exchangeRates),
@@ -49,7 +63,7 @@ export const AnalyticsView: React.FC = () => {
         const id = cat?.id ?? 'uncategorized';
         const entry = map.get(id) ?? {
           id,
-          name: cat?.name ?? 'Uncategorized',
+          name: cat?.name ?? (isDe ? 'Ohne Kategorie' : 'Uncategorized'),
           color: cat?.color ?? '#74747A',
           icon: cat?.icon ?? 'wallet',
           amount: 0,
@@ -64,37 +78,52 @@ export const AnalyticsView: React.FC = () => {
     return Array.from(map.values())
       .map((item) => ({ ...item, amount: Math.round(item.amount * 100) / 100 }))
       .sort((a, b) => b.amount - a.amount);
-  }, [periodTransactions, chartType, data.accounts, data.categories, data.settings.currency, data.exchangeRates]);
+  }, [periodTransactions, chartType, data.accounts, data.categories, data.settings.currency, data.exchangeRates, isDe]);
 
   const totalAmount = chartType === 'EXPENSE' ? stats.expense : stats.income;
 
-  // Last 6 months cashflow + cumulative Net Worth progression
+  // 6 months cashflow + Net Worth progression anchored on the selected period and honoring startDayOfMonth
   const { monthlyTrend, netWorthTrend } = useMemo(() => {
     const accMap = new Map(data.accounts.map((a) => [a.id, a]));
-    const now = new Date();
-    const months: { key: string; label: string; endTs: number; income: number; expense: number }[] = [];
+    const anchorYear = period.year;
+    const anchorMonth = period.mode === 'year' ? 11 : period.month;
+    const startDay = Math.min(Math.max(1, data.settings.startDayOfMonth || 1), 28);
+
+    const months: {
+      year: number;
+      month: number;
+      label: string;
+      endTs: number;
+      income: number;
+      expense: number;
+    }[] = [];
+
     for (let i = 5; i >= 0; i--) {
-      const end = new Date(now.getFullYear(), now.getMonth() - i + 1, 0, 23, 59, 59, 999);
-      const labelDate = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const labelDate = new Date(anchorYear, anchorMonth - i, 1);
+      const y = labelDate.getFullYear();
+      const m = labelDate.getMonth();
+      const cycleEnd = new Date(y, m + 1, startDay, 0, 0, 0, 0);
+      const endTs = cycleEnd.getTime() - 1;
       months.push({
-        key: `${labelDate.getFullYear()}-${labelDate.getMonth()}`,
-        label: labelDate.toLocaleDateString(undefined, { month: 'short' }),
-        endTs: end.getTime(),
+        year: y,
+        month: m,
+        label: labelDate.toLocaleDateString(isDe ? 'de-DE' : 'en-US', { month: 'short' }),
+        endTs,
         income: 0,
         expense: 0,
       });
     }
 
-    const idxMap = new Map(months.map((m, i) => [m.key, i]));
-    for (const trn of data.transactions) {
-      if (trn.type === 'TRANSFER') continue;
-      const d = new Date(trn.dateTime);
-      const idx = idxMap.get(`${d.getFullYear()}-${d.getMonth()}`);
-      if (idx === undefined) continue;
-      const acc = accMap.get(trn.accountId);
-      const val = convertAmount(trn.amount, acc?.currency ?? data.settings.currency, data.settings.currency, data.exchangeRates);
-      if (trn.type === 'INCOME') months[idx].income += val;
-      else months[idx].expense += val;
+    for (const m of months) {
+      const monthPeriod = { year: m.year, month: m.month, mode: 'month' as const };
+      for (const trn of data.transactions) {
+        if (trn.type === 'TRANSFER') continue;
+        if (!isTransactionInPeriod(trn, monthPeriod, startDay)) continue;
+        const acc = accMap.get(trn.accountId);
+        const val = convertAmount(trn.amount, acc?.currency ?? data.settings.currency, data.settings.currency, data.exchangeRates);
+        if (trn.type === 'INCOME') m.income += val;
+        else m.expense += val;
+      }
     }
 
     const netWorthSeries = months.map((m) => {
@@ -127,9 +156,51 @@ export const AnalyticsView: React.FC = () => {
       })),
       netWorthTrend: netWorthSeries,
     };
-  }, [data.transactions, data.accounts, data.settings.currency, data.exchangeRates]);
+  }, [
+    data.transactions,
+    data.accounts,
+    data.settings.currency,
+    data.settings.startDayOfMonth,
+    data.exchangeRates,
+    period.year,
+    period.month,
+    period.mode,
+    isDe,
+  ]);
 
-  // Daily spending heatmap for current selected month (or current month)
+  // Interactive Cashflow Timeline + What-If Simulator
+  const timeline = useMemo(
+    () =>
+      computeCashflowTimeline({
+        accounts: data.accounts,
+        transactions: data.transactions,
+        savingGoals: data.savingGoals,
+        plannedRules: data.plannedPaymentRules,
+        baseCurrency: data.settings.currency,
+        exchangeRates: data.exchangeRates,
+        days: timelineDays,
+        whatIfExpense: Math.max(0, whatIfExpense),
+        whatIfDayOffset: Math.min(timelineDays, Math.max(0, whatIfDayOffset)),
+      }),
+    [
+      data.accounts,
+      data.transactions,
+      data.savingGoals,
+      data.plannedPaymentRules,
+      data.settings.currency,
+      data.exchangeRates,
+      timelineDays,
+      whatIfExpense,
+      whatIfDayOffset,
+    ]
+  );
+
+  // Daily spending heatmap for selected month
+  const heatmapMonthLabel = useMemo(
+    () => formatPeriodLabel({ year: period.year, month: period.month, mode: 'month' }),
+    [period.year, period.month]
+  );
+
   const heatmapDays = useMemo(() => {
     const year = period.year;
     const month = period.month;
@@ -174,7 +245,7 @@ export const AnalyticsView: React.FC = () => {
         map.set(tg, cur);
       }
     }
-    return Array.from(map.values()).sort((a, b) => (b.expense + b.income) - (a.expense + a.income));
+    return Array.from(map.values()).sort((a, b) => b.expense + b.income - (a.expense + a.income));
   }, [periodTransactions, data.accounts, data.settings.currency, data.exchangeRates]);
 
   const fmt = (val: number, showSign = false) =>
@@ -195,8 +266,27 @@ export const AnalyticsView: React.FC = () => {
     });
     const csv = exportTransactionsToCsv(subset, data.accounts, data.categories);
     downloadFile(csv, `ivy-libre-report-${chartType.toLowerCase()}.csv`, 'text/csv;charset=utf-8');
-    notify(`Exported ${subset.length} rows to CSV`, 'success');
+    notify(isDe ? `${subset.length} Zeilen als CSV exportiert` : `Exported ${subset.length} rows to CSV`, 'success');
   };
+
+  const handlePrintPdf = () => {
+    generatePrintableFinancialReport(
+      periodTransactions,
+      data.accounts,
+      data.categories,
+      data.settings.currency,
+      formatPeriodLabel(period),
+      {
+        exchangeRates: data.exchangeRates,
+        hideBalance: data.settings.hideBalance,
+        showDecimals: data.features.showDecimalNumber,
+        lang,
+      }
+    );
+  };
+
+  const weekdays = isDe ? ['M', 'D', 'M', 'D', 'F', 'S', 'S'] : ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+  const dipsNegative = timeline.minSimulatedBalance < 0;
 
   return (
     <div className="space-y-6">
@@ -206,7 +296,7 @@ export const AnalyticsView: React.FC = () => {
             {t('analytics_title')}
           </h1>
           <p className="text-xs text-[#74747A] mt-0.5">
-            Net cashflow{' '}
+            {isDe ? 'Netto-Cashflow' : 'Net cashflow'}{' '}
             <span className={`font-mono tabular-nums font-semibold ${stats.net >= 0 ? 'text-[#12B880]' : 'text-[#F53D3D]'}`}>
               {fmt(stats.net, true)}
             </span>
@@ -216,11 +306,11 @@ export const AnalyticsView: React.FC = () => {
           <PeriodSelector />
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={handlePrintPdf}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] bg-white dark:bg-[#141416] text-[#09090A] dark:text-[#FAFAFC] hover:bg-[#EBEBF0]/60 dark:hover:bg-[#1C1C1F]"
           >
             <Printer className="w-3.5 h-3.5" />
-            PDF / Print
+            {isDe ? 'PDF / Drucken' : 'PDF / Print'}
           </button>
           <button
             type="button"
@@ -243,7 +333,10 @@ export const AnalyticsView: React.FC = () => {
             <div className="inline-flex rounded-lg bg-[#EBEBF0]/70 dark:bg-[#1C1C1F] p-0.5 text-xs font-semibold">
               <button
                 type="button"
-                onClick={() => { setChartType('EXPENSE'); setSelectedCategoryId(null); }}
+                onClick={() => {
+                  setChartType('EXPENSE');
+                  setSelectedCategoryId(null);
+                }}
                 className={`px-3 py-1 rounded-md transition-colors ${
                   chartType === 'EXPENSE'
                     ? 'bg-white dark:bg-[#2E2E33] text-[#F53D3D] shadow-xs'
@@ -254,7 +347,10 @@ export const AnalyticsView: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => { setChartType('INCOME'); setSelectedCategoryId(null); }}
+                onClick={() => {
+                  setChartType('INCOME');
+                  setSelectedCategoryId(null);
+                }}
                 className={`px-3 py-1 rounded-md transition-colors ${
                   chartType === 'INCOME'
                     ? 'bg-white dark:bg-[#2E2E33] text-[#12B880] shadow-xs'
@@ -268,7 +364,9 @@ export const AnalyticsView: React.FC = () => {
 
           {breakdown.length === 0 ? (
             <div className="py-16 text-center text-xs text-[#74747A]">
-              No {chartType.toLowerCase()} transactions in this period.
+              {isDe
+                ? `Keine ${chartType === 'EXPENSE' ? 'Ausgaben' : 'Einnahmen'} in diesem Zeitraum.`
+                : `No ${chartType.toLowerCase()} transactions in this period.`}
             </div>
           ) : (
             <div className="space-y-4">
@@ -315,6 +413,10 @@ export const AnalyticsView: React.FC = () => {
                   <span className="text-[11px] text-[#74747A]">
                     {selectedCategoryId
                       ? breakdown.find((b) => b.id === selectedCategoryId)?.name
+                      : isDe
+                      ? chartType === 'EXPENSE'
+                        ? 'Gesamt Ausgaben'
+                        : 'Gesamt Einnahmen'
                       : `Total ${chartType === 'EXPENSE' ? 'Spent' : 'Earned'}`}
                   </span>
                   <span className="text-lg font-extrabold font-mono tabular-nums text-[#09090A] dark:text-[#FAFAFC]">
@@ -352,7 +454,8 @@ export const AnalyticsView: React.FC = () => {
                             {item.name}
                           </p>
                           <p className="text-[11px] text-[#74747A]">
-                            {item.count} {item.count === 1 ? 'entry' : 'entries'} · {pct.toFixed(1)}%
+                            {item.count} {isDe ? (item.count === 1 ? 'Buchung' : 'Buchungen') : item.count === 1 ? 'entry' : 'entries'} ·{' '}
+                            {pct.toFixed(1)}%
                           </p>
                         </div>
                       </div>
@@ -369,7 +472,9 @@ export const AnalyticsView: React.FC = () => {
 
         <div className="lg:col-span-6 surface-card rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] p-5 flex flex-col">
           <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">{t('cashflow_6m')}</h2>
+            <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">
+              {t('cashflow_6m')} ({monthlyTrend[0]?.label} – {monthlyTrend[monthlyTrend.length - 1]?.label})
+            </h2>
             <div className="flex items-center gap-3 text-xs text-[#74747A]">
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-sm bg-[#12B880]" />
@@ -419,7 +524,7 @@ export const AnalyticsView: React.FC = () => {
               </p>
             </div>
             <div>
-              <p className="text-[#74747A]">Savings Rate (6M)</p>
+              <p className="text-[#74747A]">{isDe ? 'Sparquote (6M)' : 'Savings Rate (6M)'}</p>
               <p className="mt-1 font-mono tabular-nums font-bold text-sm text-[#5C3DF5]">
                 {(() => {
                   const inc = monthlyTrend.reduce((s, m) => s + m.income, 0);
@@ -429,6 +534,161 @@ export const AnalyticsView: React.FC = () => {
               </p>
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Interactive Cashflow Timeline & What-If Simulator */}
+      <div className="surface-card rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] p-5 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="w-8 h-8 rounded-lg bg-[#5C3DF5]/12 text-[#5C3DF5] flex items-center justify-center shrink-0">
+              <SlidersHorizontal className="w-4 h-4" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">
+                {isDe ? 'Cashflow-Prognose & Was-wäre-wenn-Simulator' : 'Cashflow Forecast & What-If Simulator'}
+              </h2>
+              <p className="text-xs text-[#74747A]">
+                {isDe
+                  ? 'Simuliere eine geplante Anschaffung gegen deinen Kontostand & alle wiederkehrenden Fixkosten.'
+                  : 'Test an unplanned purchase against your projected balance & upcoming recurring bills.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="inline-flex rounded-lg bg-[#EBEBF0]/70 dark:bg-[#1C1C1F] p-0.5 text-xs font-semibold self-start md:self-auto">
+            {([30, 90] as const).map((days) => (
+              <button
+                key={days}
+                type="button"
+                onClick={() => setTimelineDays(days)}
+                className={`px-3 py-1 rounded-md transition-colors ${
+                  timelineDays === days
+                    ? 'bg-white dark:bg-[#2E2E33] text-[#09090A] dark:text-[#FAFAFC] shadow-xs'
+                    : 'text-[#74747A]'
+                }`}
+              >
+                {days} {isDe ? 'Tage' : 'Days'}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center p-3.5 rounded-lg bg-[#FAFAFC] dark:bg-[#09090A] border border-[#EBEBF0] dark:border-[#242428]">
+          <div className="md:col-span-5">
+            <label className="block text-[11px] font-semibold text-[#74747A] mb-1">
+              {isDe
+                ? `Was-wäre-wenn Sonderausgabe (${data.settings.currency})`
+                : `What-If Extra Expense (${data.settings.currency})`}
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="range"
+                min={0}
+                max={3000}
+                step={50}
+                value={Math.min(3000, whatIfExpense)}
+                onChange={(e) => setWhatIfExpense(Number(e.target.value))}
+                className="flex-1 accent-[#5C3DF5]"
+              />
+              <input
+                type="number"
+                min={0}
+                step={10}
+                value={whatIfExpense}
+                onChange={(e) => setWhatIfExpense(Math.max(0, Number(e.target.value) || 0))}
+                className="w-24 px-2.5 py-1.5 rounded-md border border-[#EBEBF0] dark:border-[#2A2A2E] bg-white dark:bg-[#141416] text-xs font-mono tabular-nums"
+              />
+            </div>
+          </div>
+
+          <div className="md:col-span-4">
+            <label className="block text-[11px] font-semibold text-[#74747A] mb-1">
+              {isDe ? `Zeitpunkt: in ${whatIfDayOffset} Tagen` : `Timing: in ${whatIfDayOffset} days`}
+            </label>
+            <input
+              type="range"
+              min={0}
+              max={timelineDays}
+              step={1}
+              value={Math.min(timelineDays, whatIfDayOffset)}
+              onChange={(e) => setWhatIfDayOffset(Number(e.target.value))}
+              className="w-full accent-[#5C3DF5]"
+            />
+          </div>
+
+          <div className="md:col-span-3 text-xs flex flex-col items-start md:items-end">
+            <span className="text-[#74747A]">{isDe ? 'Tiefststand im Zeitraum' : 'Lowest projected balance'}</span>
+            <span
+              className={`font-mono tabular-nums font-extrabold text-sm mt-0.5 ${
+                dipsNegative ? 'text-[#F53D3D]' : 'text-[#12B880]'
+              }`}
+            >
+              {fmt(timeline.minSimulatedBalance)}
+            </span>
+          </div>
+        </div>
+
+        {dipsNegative && (
+          <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#F53D3D]/10 border border-[#F53D3D]/30 text-xs text-[#F53D3D] font-medium">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              {isDe
+                ? `Achtung: Mit dieser Simulation rutscht dein projizierter Kontostand auf ${fmt(timeline.minSimulatedBalance)} ins Minus.`
+                : `Warning: Under this simulation your projected balance dips below zero (${fmt(timeline.minSimulatedBalance)}).`}
+            </span>
+          </div>
+        )}
+
+        <div className="h-[220px] w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart data={timeline.points} margin={{ top: 8, right: 8, left: -10, bottom: 0 }}>
+              <defs>
+                <linearGradient id="simFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#12B880" stopOpacity={0.28} />
+                  <stop offset="95%" stopColor="#12B880" stopOpacity={0.02} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(116,116,122,0.18)" vertical={false} />
+              <XAxis
+                dataKey="label"
+                tick={{ fill: '#74747A', fontSize: 11 }}
+                interval={timelineDays === 30 ? 4 : 11}
+                axisLine={false}
+                tickLine={false}
+              />
+              <YAxis tick={{ fill: '#74747A', fontSize: 11 }} axisLine={false} tickLine={false} />
+              <ReferenceLine y={0} stroke="#F53D3D" strokeDasharray="4 4" />
+              <Tooltip
+                formatter={(val: number, name: string) => [fmt(val), name]}
+                contentStyle={{
+                  backgroundColor: '#141416',
+                  border: '1px solid #2A2A2E',
+                  borderRadius: '8px',
+                  fontSize: '12px',
+                  color: '#FAFAFC',
+                }}
+                itemStyle={{ color: '#FAFAFC' }}
+              />
+              <Area
+                type="monotone"
+                dataKey="balance"
+                name={isDe ? 'Basis-Prognose' : 'Baseline Forecast'}
+                stroke="#5C3DF5"
+                strokeWidth={2}
+                strokeDasharray={whatIfExpense > 0 ? '4 4' : undefined}
+                fill="none"
+              />
+              <Area
+                type="monotone"
+                dataKey="simulatedBalance"
+                name={isDe ? 'Mit Simulation' : 'Simulated Balance'}
+                stroke={dipsNegative ? '#F53D3D' : '#12B880'}
+                strokeWidth={2.5}
+                fill="url(#simFill)"
+              />
+            </AreaChart>
+          </ResponsiveContainer>
         </div>
       </div>
 
@@ -473,9 +733,14 @@ export const AnalyticsView: React.FC = () => {
         </div>
 
         <div className="lg:col-span-5 surface-card rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] p-5">
-          <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC] mb-3">{t('spending_heatmap')}</h2>
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">{t('spending_heatmap')}</h2>
+            <span className="text-[11px] font-medium text-[#74747A]">{heatmapMonthLabel}</span>
+          </div>
           <div className="grid grid-cols-7 gap-1.5 text-[10px] font-mono text-[#74747A] mb-1.5 text-center">
-            <span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span><span>S</span>
+            {weekdays.map((wd, idx) => (
+              <span key={idx}>{wd}</span>
+            ))}
           </div>
           <div className="grid grid-cols-7 gap-1.5">
             {Array.from({ length: heatmapDays.firstWeekday }).map((_, i) => (
@@ -493,7 +758,7 @@ export const AnalyticsView: React.FC = () => {
               return (
                 <div
                   key={c.day}
-                  title={`Day ${c.day}: ${fmt(c.spent)}`}
+                  title={`${isDe ? 'Tag' : 'Day'} ${c.day}: ${fmt(c.spent)}`}
                   className={`h-8 rounded-md flex items-center justify-center text-[11px] font-mono tabular-nums font-semibold ${bgClass}`}
                 >
                   {c.day}
@@ -504,11 +769,11 @@ export const AnalyticsView: React.FC = () => {
         </div>
       </div>
 
-      {/* Tag & Tax Summary Table (great for #steuer & PDF Print) */}
+      {/* Tag & Tax Summary Table */}
       {tagSummary.length > 0 && (
         <div className="surface-card rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] p-5">
           <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC] mb-3">
-            Tags & Tax Summary ({tagSummary.length})
+            {isDe ? `Tags & Steuer-Übersicht (${tagSummary.length})` : `Tags & Tax Summary (${tagSummary.length})`}
           </h2>
           <div className="divide-y divide-[#EBEBF0] dark:divide-[#242428] text-xs">
             {tagSummary.map((row) => (

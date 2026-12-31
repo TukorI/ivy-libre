@@ -16,10 +16,12 @@ import {
   Tags,
   Target,
   Wallet,
+  Zap,
 } from 'lucide-react';
 import type { AppScreen, Transaction, TransactionType } from '../types';
 import { useWallet } from '../store/useWalletStore';
 import { formatMoney, formatShortDate } from '../utils/format';
+import { parseQuickAddInput } from '../utils/quickAdd';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -33,6 +35,7 @@ interface PaletteItem {
   id: string;
   label: string;
   hint: string;
+  accent?: boolean;
   icon: React.ComponentType<{ className?: string }>;
   onRun: () => void;
 }
@@ -44,10 +47,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenNewTransaction,
   onEditTransaction,
 }) => {
-  const { data, updateSettings } = useWallet();
+  const { data, updateSettings, upsertTransaction, notify } = useWallet();
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const lang = data.settings.language === 'de' ? 'de' : 'en';
+
+  const accMap = useMemo(() => new Map(data.accounts.map((a) => [a.id, a])), [data.accounts]);
+  const catMap = useMemo(() => new Map(data.categories.map((c) => [c.id, c])), [data.categories]);
 
   useEffect(() => {
     if (open) {
@@ -55,6 +61,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       setSelectedIdx(0);
     }
   }, [open]);
+
+  const quickAddParsed = useMemo(() => {
+    if (!query.trim() || data.accounts.length === 0) return null;
+    return parseQuickAddInput(query, data.accounts, data.categories, data.categoryRules);
+  }, [query, data.accounts, data.categories, data.categoryRules]);
 
   const baseItems: PaletteItem[] = useMemo(() => {
     const isDark = data.settings.theme === 'DARK' || data.settings.theme === 'AMOLED_DARK';
@@ -122,27 +133,89 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const list: PaletteItem[] = [];
+
+    if (quickAddParsed && quickAddParsed.accountId) {
+      const fromAcc = accMap.get(quickAddParsed.accountId);
+      const toAcc = quickAddParsed.toAccountId ? accMap.get(quickAddParsed.toAccountId) : undefined;
+      const cat = quickAddParsed.categoryId ? catMap.get(quickAddParsed.categoryId) : undefined;
+      const sign = quickAddParsed.type === 'INCOME' ? '+' : quickAddParsed.type === 'EXPENSE' ? '-' : '⇄ ';
+      const formattedAmt = formatMoney(quickAddParsed.amount, fromAcc?.currency ?? data.settings.currency, {
+        showDecimals: data.features.showDecimalNumber,
+      });
+      const metaParts = [
+        fromAcc?.name,
+        toAcc ? `→ ${toAcc.name}` : undefined,
+        cat?.name,
+        quickAddParsed.tags.length > 0 ? quickAddParsed.tags.map((tg) => `#${tg}`).join(' ') : undefined,
+      ].filter(Boolean);
+
+      list.push({
+        id: 'quick-add-action',
+        accent: true,
+        label: `Quick-Add: ${sign}${formattedAmt} · ${quickAddParsed.title}`,
+        hint: metaParts.join(' · ') || 'Enter ↵',
+        icon: Zap,
+        onRun: () => {
+          upsertTransaction({
+            type: quickAddParsed.type,
+            accountId: quickAddParsed.accountId!,
+            toAccountId: quickAddParsed.toAccountId,
+            toAmount: quickAddParsed.type === 'TRANSFER' ? quickAddParsed.amount : undefined,
+            amount: quickAddParsed.amount,
+            categoryId: quickAddParsed.categoryId,
+            title: quickAddParsed.title,
+            tags: quickAddParsed.tags.length > 0 ? quickAddParsed.tags : undefined,
+            dateTime: quickAddParsed.dateTime,
+          });
+          notify(lang === 'de' ? 'Quick-Add gebucht!' : 'Quick-Add saved!', 'success');
+          onClose();
+        },
+      });
+    }
+
     const matchedActions = baseItems.filter((item) =>
       !q ? true : `${item.label} ${item.hint}`.toLowerCase().includes(q)
     );
-    if (!q) return matchedActions.slice(0, 10);
+    if (!q) return [...list, ...matchedActions].slice(0, 10);
 
     const txMatches: PaletteItem[] = data.transactions
-      .filter((t) => `${t.title ?? ''} ${t.description ?? ''} ${t.amount}`.toLowerCase().includes(q))
+      .filter((t) => `${t.title ?? ''} ${t.description ?? ''} ${t.amount} ${(t.tags ?? []).join(' ')}`.toLowerCase().includes(q))
       .slice(0, 6)
-      .map((t) => ({
-        id: `tx-${t.id}`,
-        label: t.title || (t.type === 'INCOME' ? 'Income' : 'Expense'),
-        hint: `${formatShortDate(t.dateTime)} · ${formatMoney(t.amount, data.settings.currency, { showDecimals: data.features.showDecimalNumber })}`,
-        icon: ListOrdered,
-        onRun: () => {
-          onClose();
-          onEditTransaction(t);
-        },
-      }));
+      .map((t) => {
+        const acc = accMap.get(t.accountId);
+        return {
+          id: `tx-${t.id}`,
+          label: t.title || (t.type === 'INCOME' ? 'Income' : 'Expense'),
+          hint: `${formatShortDate(t.dateTime)} · ${formatMoney(t.amount, acc?.currency ?? data.settings.currency, {
+            showDecimals: data.features.showDecimalNumber,
+            hideBalance: data.settings.hideBalance,
+          })}`,
+          icon: ListOrdered,
+          onRun: () => {
+            onClose();
+            onEditTransaction(t);
+          },
+        };
+      });
 
-    return [...matchedActions, ...txMatches].slice(0, 12);
-  }, [baseItems, query, data.transactions, data.settings.currency, data.features.showDecimalNumber, onClose, onEditTransaction]);
+    return [...list, ...matchedActions, ...txMatches].slice(0, 12);
+  }, [
+    quickAddParsed,
+    baseItems,
+    query,
+    data.transactions,
+    data.settings.currency,
+    data.settings.hideBalance,
+    data.features.showDecimalNumber,
+    accMap,
+    catMap,
+    lang,
+    notify,
+    onClose,
+    onEditTransaction,
+    upsertTransaction,
+  ]);
 
   useEffect(() => {
     setSelectedIdx(0);
@@ -185,8 +258,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
               lang === 'de'
-                ? 'Suchen nach Buchung, Ansicht oder Aktion…'
-                : 'Search transactions, screens, or quick actions…'
+                ? 'Suchen oder Quick-Add tippen (z. B. 14,90 REWE #essen)…'
+                : 'Search or Quick-Add (e.g. 14.90 REWE #food)…'
             }
             className="w-full bg-transparent text-sm text-[#09090A] dark:text-[#FAFAFC] focus:outline-none"
           />
@@ -211,7 +284,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   onMouseEnter={() => setSelectedIdx(idx)}
                   onClick={item.onRun}
                   className={`w-full flex items-center justify-between gap-3 px-4 py-2.5 text-left text-xs transition-colors ${
-                    active
+                    item.accent
+                      ? active
+                        ? 'bg-[#12B880]/20 text-[#12B880]'
+                        : 'bg-[#12B880]/10 text-[#12B880]'
+                      : active
                       ? 'bg-[#5C3DF5]/12 text-[#5C3DF5]'
                       : 'text-[#09090A] dark:text-[#FAFAFC] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F]'
                   }`}
@@ -220,7 +297,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     <Icon className="w-4 h-4 shrink-0" />
                     <span className="font-semibold truncate">{item.label}</span>
                   </div>
-                  <span className="text-[11px] font-mono text-[#74747A] shrink-0">{item.hint}</span>
+                  <span className="text-[11px] font-mono text-[#74747A] shrink-0 max-w-[45%] truncate">{item.hint}</span>
                 </button>
               );
             })

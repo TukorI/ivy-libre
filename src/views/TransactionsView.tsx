@@ -1,14 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import { CheckSquare, Download, Plus, Printer, Search, Trash2, Upload, X } from 'lucide-react';
+import { CheckSquare, Download, FileArchive, Plus, Printer, Search, Trash2, Upload, X } from 'lucide-react';
 import type { Transaction, TransactionType } from '../types';
 import { useWallet } from '../store/useWalletStore';
 import { computePeriodStats } from '../utils/math';
-import { formatMoney } from '../utils/format';
+import { formatMoney, formatPeriodLabel } from '../utils/format';
 import { downloadFile, exportTransactionsToCsv } from '../utils/csv';
-import { generatePrintableFinancialReport } from '../utils/pdf';
+import { exportDachTaxPackageZip, generatePrintableFinancialReport } from '../utils/pdf';
 import { PeriodSelector } from '../components/PeriodSelector';
 import { TransactionList } from '../components/TransactionList';
 import { BankCsvImportModal } from '../components/BankCsvImportModal';
+import { useT } from '../i18n/translations';
 
 interface TransactionsViewProps {
   onOpenNewTransaction: (type: TransactionType) => void;
@@ -21,13 +22,17 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
   onEditTransaction,
   initialAccountFilter = '',
 }) => {
-  const { data, periodTransactions, bulkDeleteTransactions, bulkCategorizeTransactions, notify } = useWallet();
+  const { data, period, periodTransactions, bulkDeleteTransactions, bulkCategorizeTransactions, notify } = useWallet();
+  const { lang } = useT();
+  const isDe = lang === 'de';
+
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'ALL' | TransactionType>('ALL');
   const [accountFilter, setAccountFilter] = useState(initialAccountFilter);
   const [categoryFilter, setCategoryFilter] = useState('');
   const [tagFilter, setTagFilter] = useState('');
   const [importOpen, setImportOpen] = useState(false);
+  const [exportingZip, setExportingZip] = useState(false);
 
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -93,23 +98,74 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
   const handleExportCsv = () => {
     const csv = exportTransactionsToCsv(filtered, data.accounts, data.categories);
     downloadFile(csv, `ivy-libre-transactions-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv;charset=utf-8');
-    notify(`Exported ${filtered.length} transactions to CSV`, 'success');
+    notify(
+      isDe ? `${filtered.length} Buchungen als CSV exportiert` : `Exported ${filtered.length} transactions to CSV`,
+      'success'
+    );
+  };
+
+  const handlePrintPdf = () => {
+    generatePrintableFinancialReport(
+      filtered,
+      data.accounts,
+      data.categories,
+      data.settings.currency,
+      `${formatPeriodLabel(period)} (${filtered.length})`,
+      {
+        exchangeRates: data.exchangeRates,
+        hideBalance: data.settings.hideBalance,
+        showDecimals: data.features.showDecimalNumber,
+        lang,
+      }
+    );
+  };
+
+  const handleExportTaxZip = async () => {
+    if (filtered.length === 0) {
+      notify(isDe ? 'Keine Buchungen zum Exportieren vorhanden' : 'No transactions to export', 'info');
+      return;
+    }
+    setExportingZip(true);
+    try {
+      const res = await exportDachTaxPackageZip({
+        transactions: filtered,
+        accounts: data.accounts,
+        categories: data.categories,
+        baseCurrency: data.settings.currency,
+        periodName: formatPeriodLabel(period),
+        exchangeRates: data.exchangeRates,
+        lang,
+        onlyTaxTags: false,
+      });
+      notify(
+        isDe
+          ? `Steuerpaket (.zip) erstellt: ${res.exportedCount} Buchungen, ${res.receiptCount} Belege`
+          : `Tax package (.zip) created: ${res.exportedCount} entries, ${res.receiptCount} receipts`,
+        'success'
+      );
+    } catch {
+      notify(isDe ? 'ZIP-Export fehlgeschlagen' : 'ZIP export failed', 'error');
+    } finally {
+      setExportingZip(false);
+    }
   };
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-[#09090A] dark:text-[#FAFAFC]">Transactions</h1>
+          <h1 className="text-xl font-bold tracking-tight text-[#09090A] dark:text-[#FAFAFC]">
+            {isDe ? 'Buchungen' : 'Transactions'}
+          </h1>
           <p className="text-xs text-[#74747A] mt-0.5">
-            {filtered.length} entries · In{' '}
+            {filtered.length} {isDe ? 'Einträge · Ein' : 'entries · In'}{' '}
             <span className="font-mono tabular-nums text-[#12B880] font-semibold">
               {formatMoney(stats.income, data.settings.currency, {
                 showDecimals: data.features.showDecimalNumber,
                 hideBalance: data.settings.hideBalance,
               })}
             </span>
-            {' · Out '}
+            {isDe ? ' · Aus ' : ' · Out '}
             <span className="font-mono tabular-nums text-[#09090A] dark:text-[#FAFAFC] font-semibold">
               {formatMoney(stats.expense, data.settings.currency, {
                 showDecimals: data.features.showDecimalNumber,
@@ -131,7 +187,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
             }`}
           >
             <CheckSquare className="w-3.5 h-3.5" />
-            {selectMode ? 'Done' : 'Bulk Edit'}
+            {selectMode ? (isDe ? 'Fertig' : 'Done') : isDe ? 'Mehrfachauswahl' : 'Bulk Edit'}
           </button>
           <button
             type="button"
@@ -139,7 +195,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] bg-white dark:bg-[#141416] text-[#09090A] dark:text-[#FAFAFC] hover:bg-[#EBEBF0]/60 dark:hover:bg-[#1C1C1F] transition-colors"
           >
             <Upload className="w-3.5 h-3.5" />
-            Import Bank CSV
+            {isDe ? 'Bank-CSV' : 'Import CSV'}
           </button>
           <button
             type="button"
@@ -147,23 +203,25 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] bg-white dark:bg-[#141416] text-[#09090A] dark:text-[#FAFAFC] hover:bg-[#EBEBF0]/60 dark:hover:bg-[#1C1C1F] transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
-            Export CSV
+            CSV
           </button>
           <button
             type="button"
-            onClick={() =>
-              generatePrintableFinancialReport(
-                filtered,
-                data.accounts,
-                data.categories,
-                data.settings.currency,
-                `Filtered Period (${filtered.length} entries)`
-              )
-            }
+            onClick={handlePrintPdf}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] bg-white dark:bg-[#141416] text-[#09090A] dark:text-[#FAFAFC] hover:bg-[#EBEBF0]/60 dark:hover:bg-[#1C1C1F] transition-colors"
           >
             <Printer className="w-3.5 h-3.5" />
-            PDF / Print
+            PDF
+          </button>
+          <button
+            type="button"
+            disabled={exportingZip}
+            onClick={handleExportTaxZip}
+            title={isDe ? 'Bericht + CSV + alle Belege als ZIP' : 'Report + CSV + all receipts as ZIP'}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border border-[#12B880]/40 bg-[#12B880]/10 text-[#12B880] hover:bg-[#12B880]/20 transition-colors disabled:opacity-50"
+          >
+            <FileArchive className="w-3.5 h-3.5" />
+            {exportingZip ? 'ZIP…' : isDe ? 'Steuerpaket (.zip)' : 'Tax Pack (.zip)'}
           </button>
           <button
             type="button"
@@ -171,7 +229,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC] transition-colors whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
-            New Entry
+            {isDe ? 'Neu' : 'New Entry'}
           </button>
         </div>
       </div>
@@ -185,7 +243,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search title, note, account, category..."
+              placeholder={isDe ? 'Titel, Notiz, Konto, Kategorie, #Tag suchen...' : 'Search title, note, account, category...'}
               className="w-full pl-9 pr-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm focus:outline-none focus:ring-2 focus:ring-[#5C3DF5]/40"
             />
           </div>
@@ -196,9 +254,11 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
               onChange={(e) => setAccountFilter(e.target.value)}
               className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm focus:outline-none focus:ring-2 focus:ring-[#5C3DF5]/40"
             >
-              <option value="">All accounts</option>
+              <option value="">{isDe ? 'Alle Konten' : 'All accounts'}</option>
               {data.accounts.map((a) => (
-                <option key={a.id} value={a.id}>{a.name}</option>
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
               ))}
             </select>
           </div>
@@ -209,10 +269,12 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
               onChange={(e) => setCategoryFilter(e.target.value)}
               className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm focus:outline-none focus:ring-2 focus:ring-[#5C3DF5]/40"
             >
-              <option value="">All categories</option>
-              <option value="UNCATEGORIZED">Uncategorized</option>
+              <option value="">{isDe ? 'Alle Kategorien' : 'All categories'}</option>
+              <option value="UNCATEGORIZED">{isDe ? 'Ohne Kategorie' : 'Uncategorized'}</option>
               {data.categories.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
               ))}
             </select>
           </div>
@@ -225,7 +287,9 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
             >
               <option value="">#Tag</option>
               {availableTags.map((tg) => (
-                <option key={tg} value={tg}>#{tg}</option>
+                <option key={tg} value={tg}>
+                  #{tg}
+                </option>
               ))}
             </select>
           </div>
@@ -241,11 +305,11 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                   setCategoryFilter('');
                   setTagFilter('');
                 }}
-                title="Clear filters"
+                title={isDe ? 'Filter zurücksetzen' : 'Clear filters'}
                 className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg text-xs font-medium text-[#74747A] hover:text-[#09090A] dark:hover:text-[#FAFAFC] hover:bg-[#EBEBF0]/60 dark:hover:bg-[#232327]"
               >
                 <X className="w-3.5 h-3.5" />
-                Reset
+                {isDe ? 'Reset' : 'Reset'}
               </button>
             )}
           </div>
@@ -253,10 +317,10 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
 
         <div className="inline-flex items-center rounded-lg bg-[#EBEBF0]/70 dark:bg-[#1C1C1F] p-0.5 text-xs font-semibold">
           {([
-            ['ALL', 'All'],
-            ['EXPENSE', 'Expenses'],
-            ['INCOME', 'Income'],
-            ['TRANSFER', 'Transfers'],
+            ['ALL', isDe ? 'Alle' : 'All'],
+            ['EXPENSE', isDe ? 'Ausgaben' : 'Expenses'],
+            ['INCOME', isDe ? 'Einnahmen' : 'Income'],
+            ['TRANSFER', isDe ? 'Umbuchungen' : 'Transfers'],
           ] as const).map(([key, label]) => (
             <button
               key={key}
@@ -278,13 +342,15 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
       {selectMode && (
         <div className="surface-card rounded-xl border border-[#5C3DF5]/40 bg-[#5C3DF5]/6 p-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 text-xs">
-            <span className="font-bold text-[#5C3DF5]">{selectedIds.size} selected</span>
+            <span className="font-bold text-[#5C3DF5]">
+              {selectedIds.size} {isDe ? 'ausgewählt' : 'selected'}
+            </span>
             <button
               type="button"
               onClick={selectAllFiltered}
               className="font-semibold text-[#09090A] dark:text-[#FAFAFC] hover:underline"
             >
-              Select all ({filtered.length})
+              {isDe ? `Alle auswählen (${filtered.length})` : `Select all (${filtered.length})`}
             </button>
             {selectedIds.size > 0 && (
               <button
@@ -292,7 +358,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                 onClick={() => setSelectedIds(new Set())}
                 className="text-[#74747A] hover:underline"
               >
-                Clear
+                {isDe ? 'Aufheben' : 'Clear'}
               </button>
             )}
           </div>
@@ -304,7 +370,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                 onChange={(e) => setBulkCategoryId(e.target.value)}
                 className="px-2.5 py-1.5 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-white dark:bg-[#141416] text-xs"
               >
-                <option value="">Set Uncategorized</option>
+                <option value="">{isDe ? 'Ohne Kategorie' : 'Set Uncategorized'}</option>
                 {data.categories.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
@@ -319,7 +385,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                 }}
                 className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC]"
               >
-                Apply Category
+                {isDe ? 'Kategorie zuweisen' : 'Apply Category'}
               </button>
               <button
                 type="button"
@@ -330,7 +396,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#F53D3D] text-white hover:bg-[#CC3333]"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                Delete ({selectedIds.size})
+                {isDe ? `Löschen (${selectedIds.size})` : `Delete (${selectedIds.size})`}
               </button>
             </div>
           )}
@@ -345,8 +411,17 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
           selectable={selectMode}
           selectedIds={selectedIds}
           onToggleSelect={toggleSelect}
-          emptyTitle="No matching transactions"
-          emptySubtitle={hasActiveFilters ? 'Try clearing your search or filters.' : 'Record your first income, expense, or transfer.'}
+          showQuickRuleButton
+          emptyTitle={isDe ? 'Keine passenden Buchungen' : 'No matching transactions'}
+          emptySubtitle={
+            hasActiveFilters
+              ? isDe
+                ? 'Versuche deine Suche oder Filter zurückzusetzen.'
+                : 'Try clearing your search or filters.'
+              : isDe
+              ? 'Erfasse deine erste Einnahme, Ausgabe oder Umbuchung.'
+              : 'Record your first income, expense, or transfer.'
+          }
         />
       </div>
 

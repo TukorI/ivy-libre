@@ -1,9 +1,9 @@
 import React from 'react';
-import { Sparkles, Trophy, Coffee, ArrowRight, ShieldCheck, Heart, TrendingUp, CheckCircle2 } from 'lucide-react';
+import { Sparkles, Trophy, Coffee, Heart, CheckCircle2, AlertTriangle, Info } from 'lucide-react';
 import { Modal } from './Modal';
 import { useWallet } from '../store/useWalletStore';
 import { computePeriodStats } from '../utils/math';
-import { formatMoney } from '../utils/format';
+import { formatMoney, formatPeriodLabel } from '../utils/format';
 import { useT } from '../i18n/translations';
 
 interface MonthlyWrapUpModalProps {
@@ -12,39 +12,82 @@ interface MonthlyWrapUpModalProps {
 }
 
 export const MonthlyWrapUpModal: React.FC<MonthlyWrapUpModalProps> = ({ open, onClose }) => {
-  const { data, periodTransactions } = useWallet();
+  const { data, period, periodTransactions } = useWallet();
   const { lang } = useT();
   const isDe = lang === 'de';
 
   const stats = computePeriodStats(periodTransactions, data.accounts, data.settings.currency, data.exchangeRates);
-  const savingsRate = stats.income > 0 ? Math.max(0, Math.round(((stats.income - stats.expense) / stats.income) * 100)) : 0;
+  const hasActivity = periodTransactions.length > 0;
+  const savingsRate = stats.income > 0 ? Math.round(((stats.income - stats.expense) / stats.income) * 100) : 0;
+  const periodLabel = formatPeriodLabel(period);
 
+  const fmtOpts = {
+    showDecimals: data.features.showDecimalNumber,
+    hideBalance: data.settings.hideBalance,
+  };
+
+  // Respect user-configured support URL without forcing a hardcoded fallback when cleared
   const supportUrl =
     data.settings.supportUrl && /^https?:\/\/.+/i.test(data.settings.supportUrl.trim())
       ? data.settings.supportUrl.trim()
-      : 'https://buymeacoffee.com/tukori';
+      : null;
+
+  const isPositive = hasActivity && stats.net >= 0;
+  const isNegative = hasActivity && stats.net < 0;
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title={isDe ? '🏆 Dein Monatsrückblick & Spar-Erfolgsstory' : '🏆 Monthly Financial Wrap-Up'}
+      title={isDe ? `Rückblick & Tipps — ${periodLabel}` : `Financial Wrap-Up — ${periodLabel}`}
       maxWidth="max-w-xl"
     >
       <div className="space-y-5">
-        {/* Banner */}
-        <div className="p-4 rounded-xl bg-gradient-to-r from-[#5C3DF5]/15 via-[#12B880]/15 to-transparent border border-[#5C3DF5]/30 flex items-start gap-3.5">
-          <div className="w-10 h-10 rounded-xl bg-[#5C3DF5] text-white flex items-center justify-center shrink-0 shadow-sm">
-            <Trophy className="w-5 h-5" />
+        {/* Dynamic Honest Status Banner */}
+        <div
+          className={`p-4 rounded-xl border flex items-start gap-3.5 ${
+            isNegative
+              ? 'bg-[#F53D3D]/8 border-[#F53D3D]/30'
+              : isPositive
+              ? 'bg-gradient-to-r from-[#5C3DF5]/12 via-[#12B880]/12 to-transparent border-[#5C3DF5]/30'
+              : 'bg-[#FAFAFC] dark:bg-[#09090A] border-[#EBEBF0] dark:border-[#242428]'
+          }`}
+        >
+          <div
+            className={`w-10 h-10 rounded-xl text-white flex items-center justify-center shrink-0 shadow-sm ${
+              isNegative ? 'bg-[#F53D3D]' : isPositive ? 'bg-[#12B880]' : 'bg-[#5C3DF5]'
+            }`}
+          >
+            {isNegative ? (
+              <AlertTriangle className="w-5 h-5" />
+            ) : isPositive ? (
+              <Trophy className="w-5 h-5" />
+            ) : (
+              <Info className="w-5 h-5" />
+            )}
           </div>
           <div className="text-xs space-y-1">
             <p className="font-bold text-sm text-[#09090A] dark:text-[#FAFAFC]">
-              {isDe ? 'Starke Finanzkontrolle ohne Tracking!' : 'Strong financial discipline without tracking!'}
+              {!hasActivity
+                ? isDe
+                  ? `Noch keine Buchungen für ${periodLabel}`
+                  : `No transactions yet for ${periodLabel}`
+                : isNegative
+                ? isDe
+                  ? `Achtung: Ausgaben übersteigen Einnahmen in ${periodLabel}`
+                  : `Heads up: Expenses exceed income in ${periodLabel}`
+                : isDe
+                ? `Starkes Ergebnis in ${periodLabel}!`
+                : `Strong surplus in ${periodLabel}!`}
             </p>
             <p className="text-[#74747A]">
-              {isDe
-                ? `Du hast diesen Monat ${formatMoney(stats.income, data.settings.currency)} eingenommen und ${formatMoney(stats.expense, data.settings.currency)} ausgegeben. Sparquote: ${savingsRate}%!`
-                : `You earned ${formatMoney(stats.income, data.settings.currency)} and spent ${formatMoney(stats.expense, data.settings.currency)} this period. Savings rate: ${savingsRate}%!`}
+              {!hasActivity
+                ? isDe
+                  ? 'Erfasse deine erste Buchung oder importiere eine Bank-CSV, um deine Sparquote und persönliche Auswertung zu sehen.'
+                  : 'Add your first transaction or import a bank CSV to see your savings rate and breakdown.'
+                : isDe
+                ? `Einnahmen: ${formatMoney(stats.income, data.settings.currency, fmtOpts)} · Ausgaben: ${formatMoney(stats.expense, data.settings.currency, fmtOpts)} · Sparquote: ${savingsRate} %.`
+                : `Income: ${formatMoney(stats.income, data.settings.currency, fmtOpts)} · Expenses: ${formatMoney(stats.expense, data.settings.currency, fmtOpts)} · Savings rate: ${savingsRate}%.`}
             </p>
           </div>
         </div>
@@ -54,28 +97,28 @@ export const MonthlyWrapUpModal: React.FC<MonthlyWrapUpModalProps> = ({ open, on
           <div className="p-3 rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] text-center">
             <p className="text-[11px] text-[#74747A]">{isDe ? 'Einnahmen' : 'Income'}</p>
             <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-[#12B880]">
-              +{formatMoney(stats.income, data.settings.currency, { showDecimals: false })}
+              +{formatMoney(stats.income, data.settings.currency, fmtOpts)}
             </p>
           </div>
           <div className="p-3 rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] text-center">
             <p className="text-[11px] text-[#74747A]">{isDe ? 'Ausgaben' : 'Expenses'}</p>
             <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-[#09090A] dark:text-[#FAFAFC]">
-              -{formatMoney(stats.expense, data.settings.currency, { showDecimals: false })}
+              -{formatMoney(stats.expense, data.settings.currency, fmtOpts)}
             </p>
           </div>
           <div className="p-3 rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] text-center">
-            <p className="text-[11px] text-[#74747A]">{isDe ? 'Netto Ersparnis' : 'Net Savings'}</p>
+            <p className="text-[11px] text-[#74747A]">{isDe ? 'Netto' : 'Net'}</p>
             <p className={`mt-1 text-sm sm:text-base font-bold font-mono tabular-nums ${stats.net >= 0 ? 'text-[#12B880]' : 'text-[#F53D3D]'}`}>
-              {formatMoney(stats.net, data.settings.currency, { showDecimals: false, showSign: true })}
+              {formatMoney(stats.net, data.settings.currency, { ...fmtOpts, showSign: true })}
             </p>
           </div>
         </div>
 
-        {/* DACH Smart Financial Coach Tips */}
+        {/* Smart Financial Tips */}
         <div className="space-y-2.5">
           <p className="text-xs font-bold text-[#09090A] dark:text-[#FAFAFC] flex items-center gap-1.5">
             <Sparkles className="w-4 h-4 text-[#5C3DF5]" />
-            {isDe ? 'Intelligente DACH-Spartipps für dich' : 'Smart DACH Financial Tips'}
+            {isDe ? 'Praktische DACH-Finanztipps' : 'Practical Financial Tips'}
           </p>
           <div className="space-y-2 text-xs">
             <div className="p-3 rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-[#FAFAFC] dark:bg-[#09090A] flex items-start gap-2.5">
@@ -86,8 +129,8 @@ export const MonthlyWrapUpModal: React.FC<MonthlyWrapUpModalProps> = ({ open, on
                 </p>
                 <p className="text-[#74747A] mt-0.5">
                   {isDe
-                    ? `Dein Pufferziel liegt bei ${formatMoney(data.settings.bufferAmount, data.settings.currency)}. Versuche, 3 Monatsausgaben als Notgroschen auf einem verzinsten Tagesgeldkonto (z. B. Trade Republic, Scalable, Neon, VIAC) zu halten.`
-                    : `Your buffer goal is set to ${formatMoney(data.settings.bufferAmount, data.settings.currency)}. Keep 3 months of expenses in a high-yield savings account.`}
+                    ? `Dein Pufferziel liegt bei ${formatMoney(data.settings.bufferAmount, data.settings.currency, fmtOpts)}. Halte idealerweise 3 Monatsausgaben auf einem separaten Tagesgeldkonto.`
+                    : `Your buffer goal is set to ${formatMoney(data.settings.bufferAmount, data.settings.currency, fmtOpts)}. Aim for 3 months of expenses in a separate high-yield account.`}
                 </p>
               </div>
             </div>
@@ -96,50 +139,47 @@ export const MonthlyWrapUpModal: React.FC<MonthlyWrapUpModalProps> = ({ open, on
               <CheckCircle2 className="w-4 h-4 text-[#12B880] shrink-0 mt-0.5" />
               <div>
                 <p className="font-bold text-[#09090A] dark:text-[#FAFAFC]">
-                  {isDe ? 'Fixkosten-Check (50-30-20 Regel)' : 'Fixed Cost Audit'}
+                  {isDe ? 'Steuer-Tags & Belege sammeln' : 'Tag Tax-Deductible Items'}
                 </p>
                 <p className="text-[#74747A] mt-0.5">
                   {isDe
-                    ? 'Vergleiche jährlich Strom, Internet, Mobilfunk (Magenta, A1, Swisscom, Verivox/Durchblicker) und Versicherungen, um versteckte Einsparpotenziale von über 500 € pro Jahr zu nutzen.'
-                    : 'Review utility contracts and subscriptions annually to optimize fixed costs and boost annual savings.'}
+                    ? 'Markiere absetzbare Ausgaben mit #steuer oder #werbungskosten und exportiere am Jahresende alle Belege mit 1 Klick als ZIP-Steuerpaket unter Buchungen.'
+                    : 'Tag deductible expenses with #tax and export your full ZIP tax package with all receipts in one click from Transactions.'}
                 </p>
               </div>
             </div>
           </div>
         </div>
 
-        {/* Open Source & Donation Call */}
-        <div className="p-4 rounded-xl border border-[#12B880]/30 bg-gradient-to-br from-[#12B880]/10 via-transparent to-transparent space-y-3">
-          <div className="flex items-center gap-2.5">
-            <span className="w-8 h-8 rounded-lg bg-[#12B880] text-white flex items-center justify-center font-bold">
-              <Heart className="w-4 h-4 fill-white" />
-            </span>
-            <div>
-              <p className="text-xs font-bold text-[#09090A] dark:text-[#FAFAFC]">
-                {isDe ? 'Unterstütze freie Open-Source Software (FOSS)' : 'Support Independent Open Source (FOSS)'}
-              </p>
-              <p className="text-[11px] text-[#12B880] font-medium">
-                {isDe ? 'Keine Werbung, kein Abo, 100% Privatsphäre.' : 'No ads, no subscription, 100% privacy.'}
-              </p>
+        {/* Optional Support Banner (only rendered when supportUrl is set) */}
+        {supportUrl && (
+          <div className="p-4 rounded-xl border border-[#12B880]/30 bg-gradient-to-br from-[#12B880]/10 via-transparent to-transparent space-y-3">
+            <div className="flex items-center gap-2.5">
+              <span className="w-8 h-8 rounded-lg bg-[#12B880] text-white flex items-center justify-center font-bold">
+                <Heart className="w-4 h-4 fill-white" />
+              </span>
+              <div>
+                <p className="text-xs font-bold text-[#09090A] dark:text-[#FAFAFC]">
+                  {isDe ? 'Unterstütze freie Open-Source Software (FOSS)' : 'Support Independent Open Source (FOSS)'}
+                </p>
+                <p className="text-[11px] text-[#12B880] font-medium">
+                  {isDe ? 'Keine Werbung, kein Abo, 100 % Privatsphäre.' : 'No ads, no subscription, 100% privacy.'}
+                </p>
+              </div>
+            </div>
+            <div className="pt-1">
+              <a
+                href={supportUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold bg-[#12B880] text-white hover:bg-[#0F9E6C] transition-colors shadow-xs"
+              >
+                <Coffee className="w-4 h-4" />
+                {isDe ? 'Kaffee ausgeben / Unterstützen' : 'Buy Us a Coffee / Support'}
+              </a>
             </div>
           </div>
-          <p className="text-xs text-[#74747A] leading-relaxed">
-            {isDe
-              ? 'Wenn dir Ivy Libre hilft, deine Finanzen stressfrei und ohne Datenverkauf zu managen, freuen wir uns riesig über einen kleinen Kaffeebons-Support oder eine Weiterempfehlung an Freunde!'
-              : 'If Ivy Libre helps you manage your finances stress-free and privately, consider buying us a coffee or sharing it with friends!'}
-          </p>
-          <div className="pt-1">
-            <a
-              href={supportUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-bold bg-[#12B880] text-white hover:bg-[#0F9E6C] transition-colors shadow-xs"
-            >
-              <Coffee className="w-4 h-4" />
-              {isDe ? 'Kaffee ausgeben / Spenden' : 'Buy Us a Coffee / Donate'}
-            </a>
-          </div>
-        </div>
+        )}
 
         <div className="pt-2 flex justify-end">
           <button
@@ -147,7 +187,7 @@ export const MonthlyWrapUpModal: React.FC<MonthlyWrapUpModalProps> = ({ open, on
             onClick={onClose}
             className="px-4 py-2.5 rounded-lg text-xs font-bold bg-[#5C3DF5] text-white hover:bg-[#4D33CC]"
           >
-            {isDe ? 'Schließen & weiter sparen' : 'Close & Keep Saving'}
+            {isDe ? 'Schließen' : 'Close'}
           </button>
         </div>
       </div>

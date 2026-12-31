@@ -1,8 +1,9 @@
 import React, { useMemo } from 'react';
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Paperclip, Split } from 'lucide-react';
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Paperclip, Split, Users, Sparkles } from 'lucide-react';
 import type { Transaction } from '../types';
 import { useWallet } from '../store/useWalletStore';
 import { formatDateGroupHeader, formatMoney } from '../utils/format';
+import { convertAmount } from '../utils/math';
 import { IvyIcon } from './IvyIcon';
 
 interface TransactionListProps {
@@ -14,6 +15,7 @@ interface TransactionListProps {
   emptyTitle?: string;
   emptySubtitle?: string;
   emptyAction?: React.ReactNode;
+  showQuickRuleButton?: boolean;
 }
 
 export const TransactionList: React.FC<TransactionListProps> = ({
@@ -25,8 +27,10 @@ export const TransactionList: React.FC<TransactionListProps> = ({
   emptyTitle = 'No transactions found',
   emptySubtitle = 'Add your first income, expense, or transfer to see it here.',
   emptyAction,
+  showQuickRuleButton = false,
 }) => {
-  const { data } = useWallet();
+  const { data, upsertCategoryRule, notify } = useWallet();
+  const lang = data.settings.language === 'de' ? 'de' : 'en';
   const accMap = useMemo(() => new Map(data.accounts.map((a) => [a.id, a])), [data.accounts]);
   const catMap = useMemo(() => new Map(data.categories.map((c) => [c.id, c])), [data.categories]);
 
@@ -38,11 +42,32 @@ export const TransactionList: React.FC<TransactionListProps> = ({
       if (!map.has(key)) map.set(key, { iso: t.dateTime, items: [], dayNet: 0 });
       const g = map.get(key)!;
       g.items.push(t);
-      if (t.type === 'INCOME') g.dayNet += t.amount;
-      else if (t.type === 'EXPENSE') g.dayNet -= t.amount;
+      // Multi-currency fix: convert each transaction into baseCurrency before summing dayNet
+      const acc = accMap.get(t.accountId);
+      const converted = convertAmount(t.amount, acc?.currency ?? data.settings.currency, data.settings.currency, data.exchangeRates);
+      if (t.type === 'INCOME') g.dayNet += converted;
+      else if (t.type === 'EXPENSE') g.dayNet -= converted;
     }
     return Array.from(map.entries()).map(([key, val]) => ({ key, ...val }));
-  }, [transactions]);
+  }, [transactions, accMap, data.settings.currency, data.exchangeRates]);
+
+  const handleQuickRuleFromTx = (e: React.MouseEvent, t: Transaction) => {
+    e.stopPropagation();
+    if (!t.title || !t.categoryId || t.type === 'TRANSFER') return;
+    const keyword = t.title.trim().split(/\s+/).slice(0, 2).join(' ').toLowerCase();
+    if (!keyword) return;
+    upsertCategoryRule({
+      pattern: keyword,
+      matchMode: 'contains',
+      categoryId: t.categoryId,
+      transactionType: t.type,
+      enabled: true,
+    });
+    notify(
+      lang === 'de' ? `Regel erstellt: "${keyword}"` : `Rule created: "${keyword}"`,
+      'success'
+    );
+  };
 
   if (transactions.length === 0) {
     return (
@@ -88,7 +113,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
                 const displayTitle =
                   t.title ||
                   (t.type === 'TRANSFER'
-                    ? `${acc?.name ?? 'Account'} to ${toAcc?.name ?? 'Account'}`
+                    ? `${acc?.name ?? 'Account'} → ${toAcc?.name ?? 'Account'}`
                     : cat?.name || (t.type === 'INCOME' ? 'Income' : 'Expense'));
 
                 const color =
@@ -96,7 +121,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
                 const isSelected = Boolean(selectedIds?.has(t.id));
 
                 return (
-                  <div key={t.id} className="flex items-center gap-2">
+                  <div key={t.id} className="flex items-center gap-2 group">
                     {selectable && onToggleSelect && (
                       <input
                         type="checkbox"
@@ -137,6 +162,15 @@ export const TransactionList: React.FC<TransactionListProps> = ({
                             <p className="text-sm font-semibold text-[#09090A] dark:text-[#FAFAFC] truncate">
                               {displayTitle}
                             </p>
+                            {t.sharedSplit && (
+                              <span
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#5C3DF5]/12 text-[10px] font-semibold text-[#5C3DF5] shrink-0"
+                                title={`WG/Split: ${t.sharedSplit.partnerName} (${t.sharedSplit.partnerSharePct}%)`}
+                              >
+                                <Users className="w-2.5 h-2.5" />
+                                {t.sharedSplit.partnerName} {t.sharedSplit.partnerSharePct}%
+                              </span>
+                            )}
                             {t.attachments && t.attachments.length > 0 && (
                               <span
                                 className="inline-flex items-center gap-0.5 text-[10px] font-mono text-[#74747A] shrink-0"
@@ -222,6 +256,17 @@ export const TransactionList: React.FC<TransactionListProps> = ({
                         )}
                       </div>
                     </button>
+
+                    {showQuickRuleButton && !selectable && t.title && t.categoryId && t.type !== 'TRANSFER' && (
+                      <button
+                        type="button"
+                        onClick={(e) => handleQuickRuleFromTx(e, t)}
+                        title={lang === 'de' ? 'Auto-Regel aus dieser Buchung erstellen' : 'Create auto-category rule from this entry'}
+                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1.5 rounded-lg text-[#74747A] hover:text-[#5C3DF5] hover:bg-[#5C3DF5]/10 transition-all shrink-0"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 );
               })}

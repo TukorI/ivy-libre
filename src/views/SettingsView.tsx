@@ -1,9 +1,21 @@
-import React, { useRef, useState } from 'react';
-import { Download, Upload, RotateCcw, Trash2, ShieldCheck, Lock, Coffee, ExternalLink, Sparkles } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Download,
+  Upload,
+  Trash2,
+  ShieldCheck,
+  Lock,
+  Coffee,
+  ExternalLink,
+  Sparkles,
+  Fingerprint,
+  KeyRound,
+  FlaskConical,
+} from 'lucide-react';
 import { COMMON_CURRENCIES, type FeatureFlags, type IvyWalletData, type ThemeMode } from '../types';
 import { useWallet } from '../store/useWalletStore';
 import { downloadFile, exportTransactionsToCsv } from '../utils/csv';
-import { hashPin } from '../utils/pin';
+import { hashPin, isWebAuthnPlatformAvailable, registerBiometricCredential } from '../utils/pin';
 import { BankCsvImportModal } from '../components/BankCsvImportModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { useT } from '../i18n/translations';
@@ -16,15 +28,69 @@ interface SettingsViewProps {
   onOpenOnboarding?: () => void;
 }
 
-const FEATURE_META: { key: keyof FeatureFlags; label: string; description: string }[] = [
-  { key: 'sortCategoriesAscending', label: 'Sort categories A–Z', description: 'Show categories in alphabetical order on entry forms and the categories page.' },
-  { key: 'compactAccountsMode', label: 'Compact account cards', description: 'Render accounts in a denser grid without monthly breakdown lines.' },
-  { key: 'compactCategoriesMode', label: 'Compact category cards', description: 'Use a more condensed layout for the Categories page.' },
-  { key: 'showTitleSuggestions', label: 'Previous title suggestions', description: 'Suggest matching titles from your local history while adding transactions.' },
-  { key: 'showCategorySearchBar', label: 'Search within categories', description: 'Show a live search input on the Categories screen.' },
-  { key: 'hideTotalBalance', label: 'Hide account total balance', description: 'Hide the combined balance line in the Accounts page header.' },
-  { key: 'showDecimalNumber', label: 'Show decimal digits', description: 'Display cents/decimals in formatted currency amounts.' },
-  { key: 'showAccountColorsInTransactions', label: 'Colorful account labels', description: 'Tint account names using each account’s chosen color in transaction lists.' },
+const FEATURE_META: {
+  key: keyof FeatureFlags;
+  labelDe: string;
+  labelEn: string;
+  descDe: string;
+  descEn: string;
+}[] = [
+  {
+    key: 'sortCategoriesAscending',
+    labelDe: 'Kategorien A–Z sortieren',
+    labelEn: 'Sort categories A–Z',
+    descDe: 'Zeigt Kategorien alphabetisch in Formularen und auf der Kategorien-Seite.',
+    descEn: 'Show categories in alphabetical order on entry forms and the categories page.',
+  },
+  {
+    key: 'compactAccountsMode',
+    labelDe: 'Kompakte Kontokarten',
+    labelEn: 'Compact account cards',
+    descDe: 'Zeigt Konten in einem dichteren Raster ohne Monats-Aufschlüsselung.',
+    descEn: 'Render accounts in a denser grid without monthly breakdown lines.',
+  },
+  {
+    key: 'compactCategoriesMode',
+    labelDe: 'Kompakte Kategoriekarten',
+    labelEn: 'Compact category cards',
+    descDe: 'Kompakteres Layout für die Kategorien-Übersicht.',
+    descEn: 'Use a more condensed layout for the Categories page.',
+  },
+  {
+    key: 'showTitleSuggestions',
+    labelDe: 'Titel-Vorschläge aus Verlauf',
+    labelEn: 'Previous title suggestions',
+    descDe: 'Schlägt beim Buchen passende Titel aus deiner lokalen Historie vor.',
+    descEn: 'Suggest matching titles from your local history while adding transactions.',
+  },
+  {
+    key: 'showCategorySearchBar',
+    labelDe: 'Suchleiste bei Kategorien',
+    labelEn: 'Search within categories',
+    descDe: 'Zeigt eine Live-Suche auf der Kategorien-Seite an.',
+    descEn: 'Show a live search input on the Categories screen.',
+  },
+  {
+    key: 'hideTotalBalance',
+    labelDe: 'Gesamtsaldo bei Konten ausblenden',
+    labelEn: 'Hide account total balance',
+    descDe: 'Blendet die kombinierte Gesamtsumme im Konten-Header aus.',
+    descEn: 'Hide the combined balance line in the Accounts page header.',
+  },
+  {
+    key: 'showDecimalNumber',
+    labelDe: 'Nachkommastellen anzeigen',
+    labelEn: 'Show decimal digits',
+    descDe: 'Zeigt Cent-/Rappen-Beträge in formatierten Währungswerten an.',
+    descEn: 'Display cents/decimals in formatted currency amounts.',
+  },
+  {
+    key: 'showAccountColorsInTransactions',
+    labelDe: 'Farbige Kontonamen in Buchungen',
+    labelEn: 'Colorful account labels',
+    descDe: 'Färbt den Kontonamen in Transaktionslisten in der jeweiligen Kontofarbe ein.',
+    descEn: 'Tint account names using each account’s chosen color in transaction lists.',
+  },
 ];
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) => {
@@ -33,61 +99,154 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
     updateSettings,
     updateFeatures,
     replaceAllData,
-    resetDemoData,
+    isDemoMode,
+    enterDemoMode,
+    exitDemoMode,
+    enableLocalEncryption,
+    disableLocalEncryption,
     clearAllData,
     notify,
   } = useWallet();
   const { t, lang } = useT();
+  const isDe = lang === 'de';
 
   const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [newPin, setNewPin] = useState('');
   const [savingPin, setSavingPin] = useState(false);
+  const [vaultPinConfirm, setVaultPinConfirm] = useState('');
+  const [togglingVault, setTogglingVault] = useState(false);
+  const [webauthnSupported, setWebauthnSupported] = useState(false);
+  const [enrollingBio, setEnrollingBio] = useState(false);
   const [supportUrlDraft, setSupportUrlDraft] = useState(data.settings.supportUrl ?? '');
   const jsonInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setSupportUrlDraft(data.settings.supportUrl ?? '');
+  }, [data.settings.supportUrl]);
+
+  useEffect(() => {
+    isWebAuthnPlatformAvailable().then(setWebauthnSupported).catch(() => setWebauthnSupported(false));
+  }, []);
+
+  const hasPin = Boolean(data.settings.pinHash && data.settings.pinSalt);
+  const hasBiometrics = Boolean(data.settings.webauthnCredentialId);
+  const localEncrypted = Boolean(data.settings.localEncryptionEnabled);
 
   const handleSetPin = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = newPin.replace(/\D/g, '');
     if (cleaned.length < 4 || cleaned.length > 8) {
-      notify('PIN must be 4 to 8 digits', 'error');
+      notify(isDe ? 'PIN muss 4 bis 8 Ziffern lang sein' : 'PIN must be 4 to 8 digits', 'error');
       return;
     }
     setSavingPin(true);
     try {
-      const { hash, salt } = await hashPin(cleaned);
-      updateSettings({ pinHash: hash, pinSalt: salt });
+      const { hash, salt, algorithm } = await hashPin(cleaned);
+      updateSettings({ pinHash: hash, pinSalt: salt, pinAlgorithm: algorithm });
       setNewPin('');
-      notify('Local PIN protection enabled', 'success');
+      notify(isDe ? 'Lokaler PIN-Schutz aktiviert' : 'Local PIN protection enabled', 'success');
     } finally {
       setSavingPin(false);
     }
   };
 
-  const handleRemovePin = () => {
-    updateSettings({ pinHash: undefined, pinSalt: undefined, autoLockOnBlur: false });
-    notify('Local PIN lock removed', 'info');
+  const handleRemovePin = async () => {
+    if (localEncrypted) {
+      await disableLocalEncryption();
+    }
+    updateSettings({
+      pinHash: undefined,
+      pinSalt: undefined,
+      pinAlgorithm: undefined,
+      webauthnCredentialId: undefined,
+      webauthnLabel: undefined,
+      autoLockOnBlur: false,
+      autoLockMinutes: 0,
+      localEncryptionEnabled: false,
+    });
+    notify(isDe ? 'Lokale PIN-Sperre entfernt' : 'Local PIN lock removed', 'info');
+  };
+
+  const handleEnrollBiometrics = async () => {
+    if (!hasPin) {
+      notify(isDe ? 'Bitte zuerst einen PIN festlegen' : 'Please set a PIN first', 'error');
+      return;
+    }
+    setEnrollingBio(true);
+    try {
+      const res = await registerBiometricCredential(navigator.platform || 'This Device');
+      updateSettings({
+        webauthnCredentialId: res.credentialId,
+        webauthnLabel: res.label,
+      });
+      notify(
+        isDe
+          ? 'Biometrie / Passkey für dieses Gerät eingerichtet'
+          : 'Biometrics / Passkey enrolled for this device',
+        'success'
+      );
+    } catch {
+      notify(
+        isDe
+          ? 'Biometrie-Einrichtung abgebrochen oder nicht unterstützt'
+          : 'Biometric setup cancelled or unsupported',
+        'error'
+      );
+    } finally {
+      setEnrollingBio(false);
+    }
+  };
+
+  const handleRemoveBiometrics = () => {
+    updateSettings({ webauthnCredentialId: undefined, webauthnLabel: undefined });
+    notify(isDe ? 'Biometrie-Anmeldung entfernt' : 'Biometric unlock removed', 'info');
+  };
+
+  const handleEnableLocalEncryption = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = vaultPinConfirm.replace(/\D/g, '');
+    if (cleaned.length < 4) {
+      notify(isDe ? 'Bitte deinen aktuellen PIN eingeben' : 'Enter your current PIN to confirm', 'error');
+      return;
+    }
+    setTogglingVault(true);
+    try {
+      const ok = await enableLocalEncryption(cleaned);
+      if (ok) setVaultPinConfirm('');
+    } finally {
+      setTogglingVault(false);
+    }
+  };
+
+  const handleDisableLocalEncryption = async () => {
+    setTogglingVault(true);
+    try {
+      await disableLocalEncryption();
+    } finally {
+      setTogglingVault(false);
+    }
   };
 
   const handleSaveSupportUrl = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = supportUrlDraft.trim();
     if (!trimmed) {
-      updateSettings({ supportUrl: undefined });
-      notify('Support link cleared', 'info');
+      updateSettings({ supportUrl: '' });
+      notify(isDe ? 'Unterstützer-Link entfernt' : 'Support link cleared', 'info');
       return;
     }
     if (!isSafeHttpUrl(trimmed)) {
-      notify('Please enter a valid https:// or http:// URL', 'error');
+      notify(isDe ? 'Bitte eine gültige https:// URL eingeben' : 'Please enter a valid https:// or http:// URL', 'error');
       return;
     }
     updateSettings({ supportUrl: trimmed });
-    notify('Support link saved', 'success');
+    notify(isDe ? 'Unterstützer-Link gespeichert' : 'Support link saved', 'success');
   };
 
   const handleExportCsv = () => {
     const csv = exportTransactionsToCsv(data.transactions, data.accounts, data.categories);
     downloadFile(csv, `ivy-libre-export-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv;charset=utf-8');
-    notify(`Exported ${data.transactions.length} transactions`, 'success');
+    notify(isDe ? `${data.transactions.length} Buchungen exportiert` : `Exported ${data.transactions.length} transactions`, 'success');
   };
 
   const handleExportBackup = () => {
@@ -96,7 +255,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
       `ivy-libre-backup-${new Date().toISOString().slice(0, 10)}.json`,
       'application/json'
     );
-    notify('JSON backup downloaded', 'success');
+    notify(isDe ? 'JSON-Backup heruntergeladen' : 'JSON backup downloaded', 'success');
   };
 
   const handleImportBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -107,12 +266,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
       const text = await file.text();
       const parsed = JSON.parse(text) as IvyWalletData;
       if (!Array.isArray(parsed.accounts) || !Array.isArray(parsed.transactions)) {
-        notify('Invalid backup JSON format', 'error');
+        notify(isDe ? 'Ungültiges JSON-Backup-Format' : 'Invalid backup JSON format', 'error');
         return;
       }
       replaceAllData(parsed);
     } catch {
-      notify('Could not parse backup file', 'error');
+      notify(isDe ? 'Backup-Datei konnte nicht gelesen werden' : 'Could not parse backup file', 'error');
     }
   };
 
@@ -122,55 +281,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
         <div>
           <h1 className="text-xl font-bold tracking-tight text-[#09090A] dark:text-[#FAFAFC]">{t('settings_title')}</h1>
           <p className="text-xs text-[#74747A] mt-0.5">
-            Preferences, appearance, privacy controls, and local IndexedDB backup.
+            {isDe
+              ? 'Darstellung, Datenschutz, lokale Verschlüsselung & Backups.'
+              : 'Preferences, appearance, privacy controls, and local IndexedDB backup.'}
           </p>
         </div>
         <PWAInstallButton />
       </div>
 
-      {/* 100% FOSS & Privacy Guarantee Card */}
+      {/* Unified, Honest FOSS & Privacy Card */}
       <section className="surface-card rounded-xl border border-[#12B880]/30 bg-gradient-to-br from-[#12B880]/10 via-transparent to-transparent p-5 space-y-3">
-        <div className="flex items-center gap-2.5">
-          <span className="w-8 h-8 rounded-lg bg-[#12B880] text-white flex items-center justify-center font-bold text-base shadow-xs">
-            🌿
-          </span>
-          <div>
-            <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">100% Free & Open Source (FOSS)</h2>
-            <p className="text-xs text-[#12B880] font-semibold">Local-First Privacy · Zero Telemetry · Zero Cloud Tracking</p>
+        <div className="flex items-start gap-3">
+          <ShieldCheck className="w-5 h-5 text-[#12B880] shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">
+              {isDe ? '100% Free & Open Source (FOSS) · Local-First' : '100% Free & Open Source (FOSS) · Local-First'}
+            </h2>
+            <p className="text-xs text-[#74747A] leading-relaxed">
+              {localEncrypted
+                ? isDe
+                  ? 'Deine Finanzdaten werden lokal in deinem Browser (IndexedDB) AES-256-GCM verschlüsselt gespeichert. Kein Tracking, keine Telemetrie, keine Cloud-Server.'
+                  : 'Your financial records are stored locally in your browser (IndexedDB) encrypted with AES-256-GCM. Zero tracking, zero telemetry, zero third-party cloud servers.'
+                : isDe
+                ? 'Deine Finanzdaten bleiben 100% lokal auf deinem Gerät (IndexedDB & localStorage). Optional kannst du unten eine lokale AES-256-GCM Tresor-Verschlüsselung aktivieren. Externe Anfragen laufen nur auf Klick (Wechselkurse oder dein E2EE WebDAV/Nextcloud-Sync).'
+                : 'Your financial records stay 100% local on your device (IndexedDB & localStorage). You can optionally enable local AES-256-GCM vault encryption below. External requests only run when you explicitly sync EUR rates or push/pull your encrypted WebDAV/Nextcloud vault.'}
+            </p>
           </div>
         </div>
-        <p className="text-xs text-[#74747A] leading-relaxed">
-          Ivy Libre is fully open-source and stores all financial records securely in your browser's encrypted local IndexedDB and localStorage. No tracking pixels, no telemetry, and no third-party cloud servers. Your data stays 100% on your device under your complete control.
-        </p>
-        <div className="flex items-center gap-3 pt-1">
-          <a
-            href="https://github.com"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#12B880]/15 text-[#12B880] hover:bg-[#12B880]/25 transition-colors"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            View Source Code (FOSS)
-          </a>
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
           {onOpenOnboarding && (
             <button
               type="button"
               onClick={onOpenOnboarding}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-[#12B880]/40 text-[#09090A] dark:text-[#FAFAFC] hover:bg-[#12B880]/10 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#12B880]/15 text-[#12B880] hover:bg-[#12B880]/25 transition-colors"
             >
-              <Sparkles className="w-3.5 h-3.5 text-[#12B880]" />
-              Launch Setup Wizard
+              <Sparkles className="w-3.5 h-3.5" />
+              {isDe ? 'Einrichtungs-Assistent starten' : 'Launch Setup Wizard'}
             </button>
           )}
+          <button
+            type="button"
+            onClick={isDemoMode ? exitDemoMode : enterDemoMode}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-[#12B880]/40 text-[#09090A] dark:text-[#FAFAFC] hover:bg-[#12B880]/10 transition-colors"
+          >
+            <FlaskConical className="w-3.5 h-3.5 text-[#12B880]" />
+            {isDemoMode
+              ? isDe
+                ? 'Demo-Sandbox beenden'
+                : 'Exit Demo Sandbox'
+              : isDe
+              ? 'Demo-Sandbox testen'
+              : 'Try Demo Sandbox'}
+          </button>
         </div>
       </section>
 
       {/* General Settings */}
       <section className="surface-card rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] p-5 space-y-4">
-        <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">General</h2>
+        <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">
+          {isDe ? 'Allgemein' : 'General'}
+        </h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-medium text-[#74747A] mb-1.5">Wallet Name</label>
+            <label className="block text-xs font-medium text-[#74747A] mb-1.5">
+              {isDe ? 'Wallet-Name' : 'Wallet Name'}
+            </label>
             <input
               type="text"
               value={data.settings.name}
@@ -179,7 +354,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[#74747A] mb-1.5">Base Currency</label>
+            <label className="block text-xs font-medium text-[#74747A] mb-1.5">
+              {isDe ? 'Basiswährung' : 'Base Currency'}
+            </label>
             <select
               value={data.settings.currency}
               onChange={(e) => updateSettings({ currency: e.target.value })}
@@ -194,7 +371,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
           </div>
           <div>
             <label className="block text-xs font-medium text-[#74747A] mb-1.5">
-              Buffer Goal ({data.settings.currency})
+              {isDe ? `Puffer-Ziel (${data.settings.currency})` : `Buffer Goal (${data.settings.currency})`}
             </label>
             <input
               type="number"
@@ -206,7 +383,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[#74747A] mb-1.5">Start Day of Month (1–28)</label>
+            <label className="block text-xs font-medium text-[#74747A] mb-1.5">
+              {isDe ? 'Monatsbeginn / Gehaltstag (1–28)' : 'Start Day of Month (1–28)'}
+            </label>
             <input
               type="number"
               min="1"
@@ -223,13 +402,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
         {/* Theme & Language Switchers */}
         <div className="pt-2 flex flex-wrap gap-6">
           <div>
-            <label className="block text-xs font-medium text-[#74747A] mb-2">Appearance Theme</label>
+            <label className="block text-xs font-medium text-[#74747A] mb-2">
+              {isDe ? 'Erscheinungsbild' : 'Appearance Theme'}
+            </label>
             <div className="inline-flex flex-wrap rounded-lg bg-[#EBEBF0]/70 dark:bg-[#1C1C1F] p-1 gap-1 text-xs font-semibold">
               {([
-                ['LIGHT', 'Light'],
-                ['DARK', 'Dark'],
-                ['AMOLED_DARK', 'AMOLED Black'],
-                ['AUTO', 'System Auto'],
+                ['LIGHT', isDe ? 'Hell' : 'Light'],
+                ['DARK', isDe ? 'Dunkel' : 'Dark'],
+                ['AMOLED_DARK', 'AMOLED'],
+                ['AUTO', isDe ? 'System' : 'System Auto'],
               ] as [ThemeMode, string][]).map(([mode, label]) => (
                 <button
                   key={mode}
@@ -272,123 +453,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
         </div>
       </section>
 
-      {/* Feature Flags (IvyFeatures) */}
-      <section className="surface-card rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] p-5">
-        <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC] mb-3">Interface Features</h2>
-        <div className="divide-y divide-[#EBEBF0] dark:divide-[#242428]">
-          {FEATURE_META.map((item) => (
-            <label key={item.key} className="flex items-center justify-between gap-4 py-3 cursor-pointer">
-              <div>
-                <p className="text-sm font-medium text-[#09090A] dark:text-[#FAFAFC]">{item.label}</p>
-                <p className="text-xs text-[#74747A]">{item.description}</p>
-              </div>
-              <input
-                type="checkbox"
-                checked={data.features[item.key]}
-                onChange={(e) => updateFeatures({ [item.key]: e.target.checked })}
-                className="w-4 h-4 accent-[#5C3DF5] shrink-0"
-              />
-            </label>
-          ))}
-        </div>
-      </section>
-
-      {/* Import / Export / Backup */}
-      <section className="surface-card rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] p-5 space-y-4">
-        <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">Data Portability & Backup</h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F]"
-          >
-            <Download className="w-4 h-4" />
-            Export Transactions (Ivy CSV)
-          </button>
-          <button
-            type="button"
-            onClick={() => setCsvModalOpen(true)}
-            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F]"
-          >
-            <Upload className="w-4 h-4" />
-            Import Bank CSV (ING, DKB, N26, Revolut…)
-          </button>
-          <button
-            type="button"
-            onClick={handleExportBackup}
-            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F]"
-          >
-            <Download className="w-4 h-4" />
-            Download Full Backup (JSON)
-          </button>
-          <button
-            type="button"
-            onClick={() => jsonInputRef.current?.click()}
-            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F]"
-          >
-            <Upload className="w-4 h-4" />
-            Restore Backup (JSON)
-          </button>
-        </div>
-
-        <input ref={jsonInputRef} type="file" accept=".json,application/json" onChange={handleImportBackup} className="hidden" />
-
-        <div className="pt-4 border-t border-[#EBEBF0] dark:border-[#242428] flex flex-wrap gap-3">
-          {onOpenOnboarding && (
-            <button
-              type="button"
-              onClick={onOpenOnboarding}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC] transition-colors"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              {lang === 'de' ? 'Einrichtungs-Assistent' : 'Setup Wizard'}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={resetDemoData}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] text-[#09090A] dark:text-[#FAFAFC] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F]"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Restore Sample Data
-          </button>
-          <button
-            type="button"
-            onClick={clearAllData}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-[#F53D3D] border border-[#F53D3D]/30 hover:bg-[#F53D3D]/10"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            Clear All Local Data
-          </button>
-        </div>
-      </section>
-
-      {/* Local PIN Lock & Privacy Blur */}
+      {/* Security: PIN, WebAuthn Biometrics, Local AES-256-GCM Vault & Auto-Lock */}
       <section className="surface-card rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Lock className="w-4 h-4 text-[#5C3DF5]" />
             <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">
-              {lang === 'de' ? 'Lokale PIN-Sperre & Datenschutz' : 'Local PIN Lock & Privacy'}
+              {isDe ? 'Sicherheit, Biometrie & Lokale Verschlüsselung' : 'Security, Biometrics & Local Encryption'}
             </h2>
           </div>
-          {data.settings.pinHash && (
+          {hasPin && (
             <span className="text-[11px] font-semibold text-[#12B880]">
-              {lang === 'de' ? 'Aktiv' : 'Active'}
+              {isDe ? 'PIN aktiv' : 'PIN active'}
             </span>
           )}
         </div>
 
+        {/* PIN Setup */}
         <form onSubmit={handleSetPin} className="flex flex-wrap items-end gap-3">
           <div className="flex-1 min-w-[180px]">
             <label className="block text-xs font-medium text-[#74747A] mb-1.5">
-              {data.settings.pinHash
-                ? lang === 'de'
+              {hasPin
+                ? isDe
                   ? 'Neuer PIN (4–8 Ziffern)'
                   : 'New PIN (4–8 digits)'
-                : lang === 'de'
-                  ? 'PIN festlegen (4–8 Ziffern)'
-                  : 'Set PIN (4–8 digits)'}
+                : isDe
+                ? 'PIN festlegen (4–8 Ziffern)'
+                : 'Set PIN (4–8 digits)'}
             </label>
             <input
               type="password"
@@ -404,43 +495,275 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
             disabled={savingPin || newPin.length < 4}
             className="px-4 py-2 rounded-lg text-xs font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC] disabled:opacity-40"
           >
-            {data.settings.pinHash
-              ? lang === 'de'
-                ? 'PIN ändern'
-                : 'Update PIN'
-              : lang === 'de'
-                ? 'PIN aktivieren'
-                : 'Enable PIN'}
+            {hasPin ? (isDe ? 'PIN ändern' : 'Update PIN') : isDe ? 'PIN aktivieren' : 'Enable PIN'}
           </button>
-          {data.settings.pinHash && (
+          {hasPin && (
             <button
               type="button"
               onClick={handleRemovePin}
               className="px-3.5 py-2 rounded-lg text-xs font-semibold text-[#F53D3D] border border-[#F53D3D]/30 hover:bg-[#F53D3D]/10"
             >
-              {lang === 'de' ? 'PIN entfernen' : 'Remove PIN'}
+              {isDe ? 'PIN entfernen' : 'Remove PIN'}
             </button>
           )}
         </form>
 
-        <label className="flex items-center justify-between gap-4 pt-2 border-t border-[#EBEBF0] dark:border-[#242428] cursor-pointer">
-          <div>
-            <p className="text-sm font-medium text-[#09090A] dark:text-[#FAFAFC]">
-              {lang === 'de' ? 'Auto-Blur & Sperre beim Tab-Wechsel' : 'Auto-blur & lock when switching tabs'}
-            </p>
-            <p className="text-xs text-[#74747A]">
-              {lang === 'de'
-                ? 'Macht Beträge unscharf, wenn das Fenster den Fokus verliert, und sperrt bei gesetztem PIN.'
-                : 'Blurs amounts when window loses focus and locks on tab switch if a PIN is set.'}
-            </p>
+        {/* Real WebAuthn Biometrics / Passkey */}
+        {hasPin && (
+          <div className="pt-3 border-t border-[#EBEBF0] dark:border-[#242428] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <Fingerprint className="w-4 h-4 text-[#5C3DF5] mt-0.5 shrink-0" />
+              <div className="text-xs">
+                <p className="font-semibold text-[#09090A] dark:text-[#FAFAFC]">
+                  {isDe ? 'Biometrie / Passkey (TouchID, FaceID, Windows Hello)' : 'Biometrics / Passkey (TouchID, FaceID, Windows Hello)'}
+                </p>
+                <p className="text-[#74747A]">
+                  {hasBiometrics
+                    ? isDe
+                      ? `Aktiv auf diesem Gerät (${data.settings.webauthnLabel || 'WebAuthn'}).`
+                      : `Active on this device (${data.settings.webauthnLabel || 'WebAuthn'}).`
+                    : webauthnSupported
+                    ? isDe
+                      ? 'Schnelles Entsperren per Gerätesensor. Auf Geräten ohne Biometrie bleibt der PIN dein Fallback.'
+                      : 'Fast unlock with your device sensor. Your PIN remains the fallback on devices without biometrics.'
+                    : isDe
+                    ? 'Kein Plattform-Sensor erkannt – dein PIN schützt die App zuverlässig auf jedem Gerät.'
+                    : 'No platform biometric sensor detected — your PIN protects the app on every device.'}
+                </p>
+              </div>
+            </div>
+            <div className="shrink-0">
+              {hasBiometrics ? (
+                <button
+                  type="button"
+                  onClick={handleRemoveBiometrics}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold text-[#F53D3D] border border-[#F53D3D]/30 hover:bg-[#F53D3D]/10"
+                >
+                  {isDe ? 'Entfernen' : 'Remove'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!webauthnSupported || enrollingBio}
+                  onClick={handleEnrollBiometrics}
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-semibold border border-[#5C3DF5]/40 text-[#5C3DF5] hover:bg-[#5C3DF5]/10 disabled:opacity-40 whitespace-nowrap"
+                >
+                  {enrollingBio
+                    ? isDe
+                      ? 'Warte auf Sensor…'
+                      : 'Waiting for sensor…'
+                    : isDe
+                    ? 'Gerät registrieren'
+                    : 'Enroll Device'}
+                </button>
+              )}
+            </div>
           </div>
-          <input
-            type="checkbox"
-            checked={Boolean(data.settings.autoLockOnBlur)}
-            onChange={(e) => updateSettings({ autoLockOnBlur: e.target.checked })}
-            className="w-4 h-4 accent-[#5C3DF5] shrink-0"
-          />
-        </label>
+        )}
+
+        {/* Optional Local AES-256-GCM Vault Encryption */}
+        {hasPin && !isDemoMode && (
+          <div className="pt-3 border-t border-[#EBEBF0] dark:border-[#242428] space-y-2.5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <KeyRound className="w-4 h-4 text-[#12B880] mt-0.5 shrink-0" />
+                <div className="text-xs">
+                  <p className="font-semibold text-[#09090A] dark:text-[#FAFAFC]">
+                    {isDe ? 'Lokale Tresor-Verschlüsselung (AES-256-GCM)' : 'Local Vault Encryption (AES-256-GCM)'}
+                  </p>
+                  <p className="text-[#74747A]">
+                    {localEncrypted
+                      ? isDe
+                        ? 'Aktiv: Alle Daten liegen verschlüsselt in IndexedDB (kein Klartext im localStorage).'
+                        : 'Active: All records are stored encrypted in IndexedDB (no plaintext in localStorage).'
+                      : isDe
+                      ? 'Verschlüsselt deine lokalen Browser-Daten zusätzlich mit deinem PIN, damit niemand im Browser-Speicher mitlesen kann.'
+                      : 'Encrypts your local browser storage with your PIN so no plaintext remains in localStorage or IndexedDB.'}
+                  </p>
+                </div>
+              </div>
+              {localEncrypted && (
+                <button
+                  type="button"
+                  disabled={togglingVault}
+                  onClick={handleDisableLocalEncryption}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] text-[#74747A] hover:text-[#09090A] dark:hover:text-[#FAFAFC] shrink-0"
+                >
+                  {isDe ? 'Deaktivieren' : 'Disable'}
+                </button>
+              )}
+            </div>
+            {!localEncrypted && (
+              <form onSubmit={handleEnableLocalEncryption} className="flex flex-wrap items-center gap-2 pl-6">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  value={vaultPinConfirm}
+                  onChange={(e) => setVaultPinConfirm(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                  placeholder={isDe ? 'Aktuellen PIN bestätigen' : 'Confirm current PIN'}
+                  className="w-48 px-3 py-1.5 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-xs font-mono"
+                />
+                <button
+                  type="submit"
+                  disabled={togglingVault || vaultPinConfirm.length < 4}
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#12B880] text-white hover:bg-[#0C7A56] disabled:opacity-40"
+                >
+                  {isDe ? 'Tresor verschlüsseln' : 'Encrypt Local Vault'}
+                </button>
+              </form>
+            )}
+          </div>
+        )}
+
+        {/* Auto-Blur & Inactivity Auto-Lock */}
+        <div className="pt-3 border-t border-[#EBEBF0] dark:border-[#242428] space-y-3">
+          <label className="flex items-center justify-between gap-4 cursor-pointer">
+            <div>
+              <p className="text-sm font-medium text-[#09090A] dark:text-[#FAFAFC]">
+                {isDe ? 'Auto-Blur & Sperre beim Tab-Wechsel' : 'Auto-blur & lock when switching tabs'}
+              </p>
+              <p className="text-xs text-[#74747A]">
+                {isDe
+                  ? 'Macht Beträge unscharf, wenn das Fenster den Fokus verliert, und sperrt bei gesetztem PIN.'
+                  : 'Blurs amounts when window loses focus and locks on tab switch if a PIN is set.'}
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(data.settings.autoLockOnBlur)}
+              onChange={(e) => updateSettings({ autoLockOnBlur: e.target.checked })}
+              className="w-4 h-4 accent-[#5C3DF5] shrink-0"
+            />
+          </label>
+
+          {hasPin && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-medium text-[#09090A] dark:text-[#FAFAFC]">
+                  {isDe ? 'Automatische Sperre bei Inaktivität' : 'Auto-lock on inactivity'}
+                </p>
+                <p className="text-xs text-[#74747A]">
+                  {isDe
+                    ? 'Sperrt das Wallet automatisch nach einer festgelegten Ruhezeit.'
+                    : 'Automatically locks your wallet after idle time.'}
+                </p>
+              </div>
+              <select
+                value={data.settings.autoLockMinutes ?? 0}
+                onChange={(e) => updateSettings({ autoLockMinutes: Number(e.target.value) })}
+                className="px-3 py-1.5 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-xs font-semibold"
+              >
+                <option value={0}>{isDe ? 'Aus' : 'Off'}</option>
+                <option value={5}>{isDe ? 'Nach 5 Minuten' : 'After 5 minutes'}</option>
+                <option value={15}>{isDe ? 'Nach 15 Minuten' : 'After 15 minutes'}</option>
+                <option value={30}>{isDe ? 'Nach 30 Minuten' : 'After 30 minutes'}</option>
+              </select>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Feature Flags */}
+      <section className="surface-card rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] p-5">
+        <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC] mb-3">
+          {isDe ? 'Oberflächen-Optionen' : 'Interface Features'}
+        </h2>
+        <div className="divide-y divide-[#EBEBF0] dark:divide-[#242428]">
+          {FEATURE_META.map((item) => (
+            <label key={item.key} className="flex items-center justify-between gap-4 py-3 cursor-pointer">
+              <div>
+                <p className="text-sm font-medium text-[#09090A] dark:text-[#FAFAFC]">
+                  {isDe ? item.labelDe : item.labelEn}
+                </p>
+                <p className="text-xs text-[#74747A]">{isDe ? item.descDe : item.descEn}</p>
+              </div>
+              <input
+                type="checkbox"
+                checked={data.features[item.key]}
+                onChange={(e) => updateFeatures({ [item.key]: e.target.checked })}
+                className="w-4 h-4 accent-[#5C3DF5] shrink-0"
+              />
+            </label>
+          ))}
+        </div>
+      </section>
+
+      {/* Import / Export / Backup */}
+      <section className="surface-card rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] p-5 space-y-4">
+        <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">
+          {isDe ? 'Datenportabilität & Backup' : 'Data Portability & Backup'}
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F]"
+          >
+            <Download className="w-4 h-4" />
+            {isDe ? 'Buchungen exportieren (CSV)' : 'Export Transactions (CSV)'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setCsvModalOpen(true)}
+            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F]"
+          >
+            <Upload className="w-4 h-4" />
+            {isDe ? 'Bank-CSV importieren (ING, DKB, N26…)' : 'Import Bank CSV (ING, DKB, N26…)'}
+          </button>
+          <button
+            type="button"
+            onClick={handleExportBackup}
+            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F]"
+          >
+            <Download className="w-4 h-4" />
+            {isDe ? 'Komplett-Backup herunterladen (JSON)' : 'Download Full Backup (JSON)'}
+          </button>
+          <button
+            type="button"
+            onClick={() => jsonInputRef.current?.click()}
+            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F]"
+          >
+            <Upload className="w-4 h-4" />
+            {isDe ? 'Backup wiederherstellen (JSON)' : 'Restore Backup (JSON)'}
+          </button>
+        </div>
+
+        <input ref={jsonInputRef} type="file" accept=".json,application/json" onChange={handleImportBackup} className="hidden" />
+
+        <div className="pt-4 border-t border-[#EBEBF0] dark:border-[#242428] flex flex-wrap gap-3">
+          {onOpenOnboarding && (
+            <button
+              type="button"
+              onClick={onOpenOnboarding}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC] transition-colors"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              {isDe ? 'Einrichtungs-Assistent' : 'Setup Wizard'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={isDemoMode ? exitDemoMode : enterDemoMode}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] text-[#09090A] dark:text-[#FAFAFC] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F]"
+          >
+            <FlaskConical className="w-3.5 h-3.5 text-[#5C3DF5]" />
+            {isDemoMode
+              ? isDe
+                ? 'Demo-Sandbox beenden'
+                : 'Exit Demo Sandbox'
+              : isDe
+              ? 'Demo-Sandbox testen'
+              : 'Try Demo Sandbox'}
+          </button>
+          <button
+            type="button"
+            onClick={clearAllData}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-[#F53D3D] border border-[#F53D3D]/30 hover:bg-[#F53D3D]/10"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            {isDe ? 'Alle lokalen Daten löschen' : 'Clear All Local Data'}
+          </button>
+        </div>
       </section>
 
       {/* Buy Me a Coffee / Supporter Link */}
@@ -448,11 +771,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
         <div className="flex items-center gap-2">
           <Coffee className="w-4 h-4 text-[#F57A3D]" />
           <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">
-            {lang === 'de' ? 'Buy Me a Coffee / Unterstützer-Link' : 'Buy Me a Coffee / Support Link'}
+            {isDe ? 'Buy Me a Coffee / Unterstützer-Link' : 'Buy Me a Coffee / Support Link'}
           </h2>
         </div>
         <p className="text-xs text-[#74747A]">
-          {lang === 'de'
+          {isDe
             ? 'Hinterlege deinen eigenen Buy-Me-a-Coffee- oder GitHub-Sponsors-Link, um ihn optional in der Seitenleiste anzuzeigen.'
             : 'Add your own Buy Me a Coffee or GitHub Sponsors URL to show an optional support link in the sidebar.'}
         </p>
@@ -468,18 +791,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
             type="submit"
             className="px-4 py-2 rounded-lg text-xs font-semibold bg-[#09090A] dark:bg-[#FAFAFC] text-white dark:text-[#09090A] hover:opacity-90"
           >
-            {lang === 'de' ? 'Speichern' : 'Save'}
+            {isDe ? 'Speichern' : 'Save'}
           </button>
           {data.settings.supportUrl && (
             <button
               type="button"
               onClick={() => {
                 setSupportUrlDraft('');
-                updateSettings({ supportUrl: undefined });
+                updateSettings({ supportUrl: '' });
               }}
               className="px-3 py-2 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] text-[#74747A] hover:text-[#09090A] dark:hover:text-[#FAFAFC]"
             >
-              {lang === 'de' ? 'Entfernen' : 'Clear'}
+              {isDe ? 'Entfernen' : 'Clear'}
             </button>
           )}
         </form>
@@ -495,22 +818,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
             <ExternalLink className="w-3 h-3" />
           </a>
         )}
-      </section>
-
-      {/* FOSS & Privacy Verification Notice */}
-      <section className="surface-card rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] p-5 flex items-start gap-3">
-        <ShieldCheck className="w-5 h-5 text-[#12B880] shrink-0 mt-0.5" />
-        <div className="space-y-1 text-xs text-[#74747A]">
-          <p className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">
-            Open-Source & Tracking-Free (FOSS)
-          </p>
-          <p>
-            All Firebase, Google Services, Crashlytics, Play Store dependencies, polls, and external font CDNs have been removed. Your financial data stays exclusively in your browser’s local IndexedDB.
-          </p>
-          <p>
-            Optional external requests only run when you explicitly click Sync EUR Rates or push/pull your AES-256-GCM encrypted WebDAV/Nextcloud vault.
-          </p>
-        </div>
       </section>
 
       <BankCsvImportModal open={csvModalOpen} onClose={() => setCsvModalOpen(false)} />

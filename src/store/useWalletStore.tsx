@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import type {
   Account,
   AppSettings,
@@ -15,13 +15,23 @@ import type {
   TimePeriod,
   Transaction,
 } from '../types';
-import { createSeedData } from '../data/seed';
+import { createDemoData, createSeedData } from '../data/seed';
 import { advanceDate, generateId, isTransactionInPeriod } from '../utils/math';
 import { applyRulesToTransactions } from '../utils/rules';
 import { mergeWalletData } from '../utils/webdav';
-import { readWalletFromIndexedDb, writeWalletToIndexedDb } from '../utils/db';
+import { decryptVault, encryptVault } from '../utils/crypto';
+import { verifyPin } from '../utils/pin';
+import {
+  clearEncryptedVaultFromIndexedDb,
+  clearPlaintextWalletFromIndexedDb,
+  readEncryptedVaultFromIndexedDb,
+  readWalletFromIndexedDb,
+  writeEncryptedVaultToIndexedDb,
+  writeWalletToIndexedDb,
+} from '../utils/db';
 
 const STORAGE_KEY = 'ivy-libre-wallet-data-v1';
+const VAULT_META_KEY = 'ivy-libre-vault-meta-v1';
 
 const EUR_API_URLS = [
   'https://currency-api.pages.dev/v1/currencies/eur.json',
@@ -29,13 +39,38 @@ const EUR_API_URLS = [
   'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/eur.min.json',
 ];
 
+export interface EncryptedLocalMeta {
+  encrypted: true;
+  pinHash: string;
+  pinSalt: string;
+  pinAlgorithm?: 'pbkdf2-sha256' | 'sha256';
+  webauthnCredentialId?: string;
+  webauthnLabel?: string;
+  theme?: AppSettings['theme'];
+  language?: 'en' | 'de';
+}
+
+function readEncryptedMeta(): EncryptedLocalMeta | null {
+  try {
+    const raw = localStorage.getItem(VAULT_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<EncryptedLocalMeta>;
+    if (parsed.encrypted && parsed.pinHash && parsed.pinSalt) {
+      return parsed as EncryptedLocalMeta;
+    }
+  } catch {
+    // ignore malformed meta
+  }
+  return null;
+}
+
 function normalizeWalletData(parsed: Partial<IvyWalletData>): IvyWalletData {
   const seed = createSeedData();
   return {
     version: parsed.version ?? 3,
     updatedAt: parsed.updatedAt,
     accounts: Array.isArray(parsed.accounts) ? parsed.accounts : seed.accounts,
-    categories: Array.isArray(parsed.categories) ? parsed.categories : [],
+    categories: Array.isArray(parsed.categories) ? parsed.categories : seed.categories,
     transactions: Array.isArray(parsed.transactions) ? parsed.transactions : seed.transactions,
     budgets: Array.isArray(parsed.budgets) ? parsed.budgets : [],
     savingGoals: Array.isArray(parsed.savingGoals) ? parsed.savingGoals : seed.savingGoals,
@@ -54,25 +89,43 @@ function normalizeWalletData(parsed: Partial<IvyWalletData>): IvyWalletData {
         filename: parsed.settings?.webdav?.filename ?? 'ivy-libre-vault.ivye2ee',
         lastSyncAt: parsed.settings?.webdav?.lastSyncAt,
       },
-      supportUrl: parsed.settings?.supportUrl ?? 'https://buymeacoffee.com/tukori',
+      supportUrl: parsed.settings?.supportUrl ?? '',
     },
     features: { ...seed.features, ...(parsed.features ?? {}) },
   };
 }
 
-function loadInitialData(): IvyWalletData {
+function loadInitialData(): { data: IvyWalletData; hadLocalStorage: boolean; encryptedMeta: EncryptedLocalMeta | null } {
+  const meta = readEncryptedMeta();
+  if (meta) {
+    const shell = createSeedData();
+    shell.settings = {
+      ...shell.settings,
+      pinHash: meta.pinHash,
+      pinSalt: meta.pinSalt,
+      pinAlgorithm: meta.pinAlgorithm,
+      webauthnCredentialId: meta.webauthnCredentialId,
+      webauthnLabel: meta.webauthnLabel,
+      theme: meta.theme ?? shell.settings.theme,
+      language: meta.language ?? shell.settings.language,
+      localEncryptionEnabled: true,
+      onboardingDismissed: true,
+    };
+    return { data: shell, hadLocalStorage: false, encryptedMeta: meta };
+  }
+
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<IvyWalletData>;
       if (parsed && Array.isArray(parsed.accounts) && Array.isArray(parsed.transactions)) {
-        return normalizeWalletData(parsed);
+        return { data: normalizeWalletData(parsed), hadLocalStorage: true, encryptedMeta: null };
       }
     }
   } catch {
     // Fallback to clean seed data if storage is unreadable
   }
-  return createSeedData();
+  return { data: createSeedData(), hadLocalStorage: false, encryptedMeta: null };
 }
 
 export interface ToastAction {
@@ -87,6 +140,11 @@ export interface ToastMessage {
   action?: ToastAction;
 }
 
+interface WalletStateBundle {
+  data: IvyWalletData;
+  undoStack: IvyWalletData[];
+}
+
 interface WalletContextValue {
   data: IvyWalletData;
   period: TimePeriod;
@@ -99,6 +157,17 @@ interface WalletContextValue {
   undoLastChange: () => void;
   notify: (text: string, tone?: 'info' | 'success' | 'error', action?: ToastAction) => void;
   dismissToast: (id: string) => void;
+
+  // Demo Sandbox Mode (non-destructive)
+  isDemoMode: boolean;
+  enterDemoMode: () => void;
+  exitDemoMode: () => void;
+
+  // Local AES-256-GCM Vault Encryption
+  isLocalVaultLocked: boolean;
+  unlockEncryptedLocalVault: (pin: string) => Promise<boolean>;
+  enableLocalEncryption: (pin: string) => Promise<boolean>;
+  disableLocalEncryption: () => Promise<void>;
 
   // Transactions
   upsertTransaction: (trn: Omit<Transaction, 'id'> & { id?: string }) => void;
@@ -155,15 +224,26 @@ interface WalletContextValue {
   // Backup, Sync & Reset
   replaceAllData: (next: IvyWalletData) => void;
   mergeRemoteData: (remote: IvyWalletData) => void;
-  resetDemoData: () => void;
   clearAllData: () => void;
 }
 
 const WalletContext = createContext<WalletContextValue | null>(null);
 
 export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [data, setData] = useState<IvyWalletData>(loadInitialData);
-  const [undoStack, setUndoStack] = useState<IvyWalletData[]>([]);
+  const initialLoad = useMemo(() => loadInitialData(), []);
+  const [bundle, setBundle] = useState<WalletStateBundle>({
+    data: initialLoad.data,
+    undoStack: [],
+  });
+  const data = bundle.data;
+  const undoStack = bundle.undoStack;
+
+  const [isDemoMode, setIsDemoMode] = useState(false);
+  const realDataSnapshotRef = useRef<IvyWalletData | null>(null);
+
+  const [isLocalVaultLocked, setIsLocalVaultLocked] = useState<boolean>(Boolean(initialLoad.encryptedMeta));
+  const localPassphraseRef = useRef<string | null>(null);
+
   const [hydratedIdb, setHydratedIdb] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const now = new Date();
@@ -173,17 +253,22 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     mode: 'month',
   });
 
-  // Hydrate from IndexedDB on startup (supports large multi-year datasets >5MB)
+  // Hydrate from IndexedDB on startup (only if strictly newer OR localStorage was unavailable)
   useEffect(() => {
+    if (initialLoad.encryptedMeta) {
+      setHydratedIdb(true);
+      return;
+    }
     let active = true;
     readWalletFromIndexedDb().then((stored) => {
       if (!active) return;
       if (stored && Array.isArray(stored.accounts) && Array.isArray(stored.transactions)) {
         const normalized = normalizeWalletData(stored);
-        setData((prev) => {
-          const prevTs = prev.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+        setBundle((prev) => {
+          const prevTs = prev.data.updatedAt ? new Date(prev.data.updatedAt).getTime() : 0;
           const idbTs = normalized.updatedAt ? new Date(normalized.updatedAt).getTime() : 0;
-          return idbTs >= prevTs || normalized.transactions.length > prev.transactions.length ? normalized : prev;
+          const shouldUseIdb = !initialLoad.hadLocalStorage || idbTs > prevTs;
+          return shouldUseIdb ? { ...prev, data: normalized } : prev;
         });
       }
       setHydratedIdb(true);
@@ -191,18 +276,45 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return () => {
       active = false;
     };
-  }, []);
+  }, [initialLoad.encryptedMeta, initialLoad.hadLocalStorage]);
 
+  // Persist changes to IndexedDB + localStorage (never overwrite user data while in Demo Mode or while locked!)
   useEffect(() => {
-    if (hydratedIdb) {
-      void writeWalletToIndexedDb(data);
+    if (!hydratedIdb || isDemoMode || isLocalVaultLocked) return;
+
+    if (data.settings.localEncryptionEnabled && localPassphraseRef.current && data.settings.pinHash && data.settings.pinSalt) {
+      const passphrase = localPassphraseRef.current;
+      const meta: EncryptedLocalMeta = {
+        encrypted: true,
+        pinHash: data.settings.pinHash,
+        pinSalt: data.settings.pinSalt,
+        pinAlgorithm: data.settings.pinAlgorithm,
+        webauthnCredentialId: data.settings.webauthnCredentialId,
+        webauthnLabel: data.settings.webauthnLabel,
+        theme: data.settings.theme,
+        language: data.settings.language,
+      };
+      try {
+        localStorage.setItem(VAULT_META_KEY, JSON.stringify(meta));
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // ignore quota errors
+      }
+      void encryptVault(data, passphrase).then((vault) => {
+        void writeEncryptedVaultToIndexedDb(vault);
+        void clearPlaintextWalletFromIndexedDb();
+      });
+      return;
     }
+
+    void writeWalletToIndexedDb(data);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      localStorage.removeItem(VAULT_META_KEY);
     } catch {
       // IndexedDB handles large payloads when localStorage quota is full
     }
-  }, [data, hydratedIdb]);
+  }, [data, hydratedIdb, isDemoMode, isLocalVaultLocked]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -234,75 +346,265 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }, action ? 6500 : 3400);
   }, []);
 
+  // StrictMode-safe atomic undo + state update (no nested setState inside updater!)
   const undoLastChange = useCallback(() => {
-    setUndoStack((stack) => {
-      if (stack.length === 0) return stack;
-      const snapshot = stack[stack.length - 1];
-      setData({ ...snapshot, updatedAt: new Date().toISOString() });
-      return stack.slice(0, -1);
+    setBundle((prev) => {
+      if (prev.undoStack.length === 0) return prev;
+      const snapshot = prev.undoStack[prev.undoStack.length - 1];
+      return {
+        data: { ...snapshot, updatedAt: new Date().toISOString() },
+        undoStack: prev.undoStack.slice(0, -1),
+      };
     });
     notify('Change undone', 'info');
   }, [notify]);
 
   const applyWithUndo = useCallback((updater: (prev: IvyWalletData) => IvyWalletData) => {
-    setData((prev) => {
-      setUndoStack((stack) => [...stack.slice(-9), prev]);
-      const next = updater(prev);
-      return { ...next, updatedAt: new Date().toISOString() };
+    setBundle((prev) => {
+      const next = updater(prev.data);
+      return {
+        data: { ...next, updatedAt: new Date().toISOString() },
+        undoStack: [...prev.undoStack.slice(-9), prev.data],
+      };
     });
   }, []);
 
+  const updateDataTimestamped = useCallback((updater: (prev: IvyWalletData) => IvyWalletData) => {
+    setBundle((prev) => ({
+      ...prev,
+      data: { ...updater(prev.data), updatedAt: new Date().toISOString() },
+    }));
+  }, []);
+
+  const enterDemoMode = useCallback(() => {
+    if (isDemoMode) return;
+    realDataSnapshotRef.current = data;
+    setIsDemoMode(true);
+    setBundle({ data: createDemoData(), undoStack: [] });
+    notify(
+      data.settings.language === 'de'
+        ? 'Demo-Sandbox gestartet (deine echten Daten bleiben unberührt)'
+        : 'Sandbox Demo Mode enabled (your real data is untouched)',
+      'info'
+    );
+  }, [data, isDemoMode, notify]);
+
+  const exitDemoMode = useCallback(() => {
+    if (!isDemoMode) return;
+    const restored = realDataSnapshotRef.current ?? loadInitialData().data;
+    realDataSnapshotRef.current = null;
+    setIsDemoMode(false);
+    setBundle({ data: restored, undoStack: [] });
+    notify(
+      restored.settings.language === 'de' ? 'Demo beendet — zurück zu deinen echten Daten' : 'Demo exited — restored your wallet',
+      'success'
+    );
+  }, [isDemoMode, notify]);
+
+  const unlockEncryptedLocalVault = useCallback(async (pin: string): Promise<boolean> => {
+    const meta = readEncryptedMeta();
+    if (!meta) {
+      setIsLocalVaultLocked(false);
+      return true;
+    }
+    const valid = await verifyPin(pin, meta.pinHash, meta.pinSalt, meta.pinAlgorithm);
+    if (!valid) return false;
+
+    const vault = await readEncryptedVaultFromIndexedDb();
+    if (!vault) {
+      localPassphraseRef.current = pin;
+      setIsLocalVaultLocked(false);
+      return true;
+    }
+    try {
+      const decrypted = await decryptVault(vault, pin);
+      localPassphraseRef.current = pin;
+      setBundle({ data: normalizeWalletData(decrypted.data), undoStack: [] });
+      setIsLocalVaultLocked(false);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const enableLocalEncryption = useCallback(
+    async (pin: string): Promise<boolean> => {
+      if (!data.settings.pinHash || !data.settings.pinSalt) return false;
+      const valid = await verifyPin(pin, data.settings.pinHash, data.settings.pinSalt, data.settings.pinAlgorithm);
+      if (!valid) return false;
+
+      localPassphraseRef.current = pin;
+      const nextData: IvyWalletData = {
+        ...data,
+        updatedAt: new Date().toISOString(),
+        settings: { ...data.settings, localEncryptionEnabled: true },
+      };
+      const vault = await encryptVault(nextData, pin);
+      await writeEncryptedVaultToIndexedDb(vault);
+      await clearPlaintextWalletFromIndexedDb();
+
+      const meta: EncryptedLocalMeta = {
+        encrypted: true,
+        pinHash: data.settings.pinHash,
+        pinSalt: data.settings.pinSalt,
+        pinAlgorithm: data.settings.pinAlgorithm,
+        webauthnCredentialId: data.settings.webauthnCredentialId,
+        webauthnLabel: data.settings.webauthnLabel,
+        theme: data.settings.theme,
+        language: data.settings.language,
+      };
+      try {
+        localStorage.setItem(VAULT_META_KEY, JSON.stringify(meta));
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+      setBundle((prev) => ({ ...prev, data: nextData }));
+      notify(
+        data.settings.language === 'de'
+          ? 'Lokale AES-256-GCM Verschlüsselung aktiviert'
+          : 'Local AES-256-GCM vault encryption enabled',
+        'success'
+      );
+      return true;
+    },
+    [data, notify]
+  );
+
+  const disableLocalEncryption = useCallback(async () => {
+    localPassphraseRef.current = null;
+    await clearEncryptedVaultFromIndexedDb();
+    try {
+      localStorage.removeItem(VAULT_META_KEY);
+    } catch {
+      // ignore
+    }
+    updateDataTimestamped((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, localEncryptionEnabled: false },
+    }));
+    notify(
+      data.settings.language === 'de'
+        ? 'Lokale Verschlüsselung deaktiviert'
+        : 'Local vault encryption disabled',
+      'info'
+    );
+  }, [data.settings.language, notify, updateDataTimestamped]);
+
   const hasUnsyncedChanges = useMemo(() => {
-    if (!data.updatedAt) return false;
+    if (isDemoMode || !data.updatedAt) return false;
     const lastSync = data.settings.webdav?.lastSyncAt;
     if (!lastSync) return true;
     return new Date(data.updatedAt).getTime() > new Date(lastSync).getTime() + 1500;
-  }, [data.updatedAt, data.settings.webdav?.lastSyncAt]);
+  }, [data.updatedAt, data.settings.webdav?.lastSyncAt, isDemoMode]);
 
   const shiftPeriod = useCallback((delta: number) => {
     setPeriod((prev) => {
-      if (prev.mode === 'year') {
-        return { ...prev, year: prev.year + delta };
-      }
-      if (prev.mode === 'month') {
-        const d = new Date(prev.year, prev.month + delta, 1);
-        return { ...prev, month: d.getMonth(), year: d.getFullYear() };
-      }
-      return prev;
+      if (prev.mode === 'all') return prev;
+      if (prev.mode === 'year') return { ...prev, year: prev.year + delta };
+      const d = new Date(prev.year, prev.month + delta, 1);
+      return { ...prev, month: d.getMonth(), year: d.getFullYear() };
     });
   }, []);
 
-  const periodTransactions = useMemo(() => {
-    return data.transactions
-      .filter((t) => isTransactionInPeriod(t, period, data.settings.startDayOfMonth))
-      .sort((a, b) => new Date(b.dateTime).getTime() - new Date(a.dateTime).getTime());
-  }, [data.transactions, period, data.settings.startDayOfMonth]);
+  const periodTransactions = useMemo(
+    () =>
+      data.transactions
+        .filter((t) => isTransactionInPeriod(t, period, data.settings.startDayOfMonth))
+        .sort((a, b) => new Date(b.dateTime).getTime() - new Date(a.dateTime).getTime()),
+    [data.transactions, period, data.settings.startDayOfMonth]
+  );
 
+  // Transactions (including automatic WG/Household Shared Split synchronization with Loans!)
   const upsertTransaction = useCallback(
     (trn: Omit<Transaction, 'id'> & { id?: string }) => {
-      setData((prev) => {
-        const id = trn.id ?? generateId();
+      const id = trn.id ?? generateId();
+      applyWithUndo((prev) => {
+        let nextLoans = prev.loans;
+        let nextLoanRecords = prev.loanRecords;
+        let nextTrn: Transaction = { ...trn, id };
+
+        // Sync WG / Household shared split with a matching LEND loan
+        if (nextTrn.type === 'EXPENSE' && nextTrn.sharedSplit && nextTrn.sharedSplit.partnerName.trim() && nextTrn.sharedSplit.partnerAmount > 0) {
+          const partner = nextTrn.sharedSplit.partnerName.trim();
+          const loanName = `WG / ${partner}`;
+          let targetLoan = nextLoans.find(
+            (l) => l.id === nextTrn.sharedSplit?.loanId || (l.type === 'LEND' && l.name.toLowerCase() === loanName.toLowerCase())
+          );
+
+          if (!targetLoan) {
+            targetLoan = {
+              id: generateId(),
+              name: loanName,
+              amount: 0,
+              type: 'LEND',
+              color: '#5C3DF5',
+              icon: 'users',
+              orderNum: nextLoans.length,
+              accountId: nextTrn.accountId,
+              note: 'Auto-tracked shared household expenses',
+              dateTime: nextTrn.dateTime,
+            };
+            nextLoans = [...nextLoans, targetLoan];
+          }
+
+          const recordId = nextTrn.sharedSplit.loanRecordId ?? generateId();
+          const newRecord: LoanRecord = {
+            id: recordId,
+            loanId: targetLoan.id,
+            amount: nextTrn.sharedSplit.partnerAmount,
+            note: `${nextTrn.title || 'Shared expense'} (${nextTrn.sharedSplit.partnerSharePct}%)`,
+            dateTime: nextTrn.dateTime,
+            interest: false,
+            accountId: nextTrn.accountId,
+            loanRecordType: 'INCREASE',
+          };
+
+          const existingRecIdx = nextLoanRecords.findIndex((r) => r.id === recordId);
+          nextLoanRecords =
+            existingRecIdx >= 0
+              ? nextLoanRecords.map((r) => (r.id === recordId ? newRecord : r))
+              : [newRecord, ...nextLoanRecords];
+
+          nextTrn = {
+            ...nextTrn,
+            sharedSplit: {
+              ...nextTrn.sharedSplit,
+              loanId: targetLoan.id,
+              loanRecordId: recordId,
+            },
+          };
+        }
+
         const exists = prev.transactions.some((t) => t.id === id);
-        const nextItem: Transaction = { ...trn, id };
         return {
           ...prev,
-          updatedAt: new Date().toISOString(),
+          loans: nextLoans,
+          loanRecords: nextLoanRecords,
           transactions: exists
-            ? prev.transactions.map((t) => (t.id === id ? nextItem : t))
-            : [nextItem, ...prev.transactions],
+            ? prev.transactions.map((t) => (t.id === id ? nextTrn : t))
+            : [nextTrn, ...prev.transactions],
         };
       });
-      notify(trn.id ? 'Transaction updated' : 'Transaction added', 'success');
+      notify(trn.id ? 'Transaction updated' : 'Transaction added', 'success', {
+        label: 'Undo',
+        onClick: undoLastChange,
+      });
     },
-    [notify]
+    [applyWithUndo, notify, undoLastChange]
   );
 
   const deleteTransaction = useCallback(
     (id: string) => {
-      applyWithUndo((prev) => ({
-        ...prev,
-        transactions: prev.transactions.filter((t) => t.id !== id),
-      }));
+      applyWithUndo((prev) => {
+        const target = prev.transactions.find((t) => t.id === id);
+        const linkedLoanRecId = target?.sharedSplit?.loanRecordId;
+        return {
+          ...prev,
+          transactions: prev.transactions.filter((t) => t.id !== id),
+          loanRecords: linkedLoanRecId ? prev.loanRecords.filter((r) => r.id !== linkedLoanRecId) : prev.loanRecords,
+        };
+      });
       notify('Transaction deleted', 'info', { label: 'Undo', onClick: undoLastChange });
     },
     [applyWithUndo, notify, undoLastChange]
@@ -311,11 +613,19 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const bulkDeleteTransactions = useCallback(
     (ids: string[]) => {
       if (ids.length === 0) return;
-      const idSet = new Set(ids);
-      applyWithUndo((prev) => ({
-        ...prev,
-        transactions: prev.transactions.filter((t) => !idSet.has(t.id)),
-      }));
+      const set = new Set(ids);
+      applyWithUndo((prev) => {
+        const removedRecIds = new Set(
+          prev.transactions
+            .filter((t) => set.has(t.id) && t.sharedSplit?.loanRecordId)
+            .map((t) => t.sharedSplit!.loanRecordId!)
+        );
+        return {
+          ...prev,
+          transactions: prev.transactions.filter((t) => !set.has(t.id)),
+          loanRecords: removedRecIds.size > 0 ? prev.loanRecords.filter((r) => !removedRecIds.has(r.id)) : prev.loanRecords,
+        };
+      });
       notify(`Deleted ${ids.length} transactions`, 'info', { label: 'Undo', onClick: undoLastChange });
     },
     [applyWithUndo, notify, undoLastChange]
@@ -324,13 +634,11 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const bulkCategorizeTransactions = useCallback(
     (ids: string[], categoryId?: string) => {
       if (ids.length === 0) return;
-      const idSet = new Set(ids);
+      const set = new Set(ids);
       applyWithUndo((prev) => ({
         ...prev,
         transactions: prev.transactions.map((t) =>
-          idSet.has(t.id) && t.type !== 'TRANSFER'
-            ? { ...t, categoryId: categoryId || undefined, splits: undefined }
-            : t
+          set.has(t.id) && t.type !== 'TRANSFER' ? { ...t, categoryId, splits: undefined } : t
         ),
       }));
       notify(`Updated category on ${ids.length} transactions`, 'success', {
@@ -349,303 +657,361 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         categories: [...prev.categories, ...newCategories],
         transactions: [...transactions, ...prev.transactions],
       }));
+      notify(`Imported ${transactions.length} transactions`, 'success', {
+        label: 'Undo',
+        onClick: undoLastChange,
+      });
     },
-    [applyWithUndo]
+    [applyWithUndo, notify, undoLastChange]
   );
 
+  // Accounts
   const upsertAccount = useCallback(
     (acc: Omit<Account, 'id' | 'orderNum'> & { id?: string; orderNum?: number }) => {
-      setData((prev) => {
+      updateDataTimestamped((prev) => {
         const id = acc.id ?? generateId();
         const exists = prev.accounts.some((a) => a.id === id);
-        const orderNum = acc.orderNum ?? prev.accounts.length;
-        const item: Account = { ...acc, id, orderNum };
+        const nextAcc: Account = {
+          ...acc,
+          id,
+          orderNum: acc.orderNum ?? prev.accounts.length,
+        };
         return {
           ...prev,
           accounts: exists
-            ? prev.accounts.map((a) => (a.id === id ? item : a))
-            : [...prev.accounts, item],
+            ? prev.accounts.map((a) => (a.id === id ? nextAcc : a))
+            : [...prev.accounts, nextAcc],
         };
       });
       notify(acc.id ? 'Account updated' : 'Account created', 'success');
     },
-    [notify]
+    [notify, updateDataTimestamped]
   );
 
   const deleteAccount = useCallback(
     (id: string) => {
-      setData((prev) => ({
+      applyWithUndo((prev) => ({
         ...prev,
         accounts: prev.accounts.filter((a) => a.id !== id),
         transactions: prev.transactions.filter((t) => t.accountId !== id && t.toAccountId !== id),
         plannedPaymentRules: prev.plannedPaymentRules.filter((r) => r.accountId !== id),
+        budgets: prev.budgets.map((b) => ({
+          ...b,
+          accountIds: b.accountIds.filter((aid) => aid !== id),
+        })),
+        savingGoals: prev.savingGoals.map((g) => (g.accountId === id ? { ...g, accountId: undefined } : g)),
+        loans: prev.loans.map((l) => (l.accountId === id ? { ...l, accountId: undefined } : l)),
+        loanRecords: prev.loanRecords.map((r) => (r.accountId === id ? { ...r, accountId: undefined } : r)),
       }));
-      notify('Account removed', 'info');
+      notify('Account deleted', 'info', { label: 'Undo', onClick: undoLastChange });
     },
-    [notify]
+    [applyWithUndo, notify, undoLastChange]
   );
 
+  // Categories & Rules
   const upsertCategory = useCallback(
     (cat: Omit<Category, 'id' | 'orderNum'> & { id?: string; orderNum?: number }) => {
-      setData((prev) => {
+      updateDataTimestamped((prev) => {
         const id = cat.id ?? generateId();
         const exists = prev.categories.some((c) => c.id === id);
-        const orderNum = cat.orderNum ?? prev.categories.length;
-        const item: Category = { ...cat, id, orderNum };
+        const nextCat: Category = {
+          ...cat,
+          id,
+          orderNum: cat.orderNum ?? prev.categories.length,
+        };
         return {
           ...prev,
           categories: exists
-            ? prev.categories.map((c) => (c.id === id ? item : c))
-            : [...prev.categories, item],
+            ? prev.categories.map((c) => (c.id === id ? nextCat : c))
+            : [...prev.categories, nextCat],
         };
       });
       notify(cat.id ? 'Category updated' : 'Category created', 'success');
     },
-    [notify]
+    [notify, updateDataTimestamped]
   );
 
   const deleteCategory = useCallback(
     (id: string) => {
-      setData((prev) => ({
+      applyWithUndo((prev) => ({
         ...prev,
         categories: prev.categories.filter((c) => c.id !== id),
-        categoryRules: prev.categoryRules.filter((r) => r.categoryId !== id),
-        transactions: prev.transactions.map((t) => (t.categoryId === id ? { ...t, categoryId: undefined } : t)),
+        transactions: prev.transactions.map((t) => ({
+          ...t,
+          categoryId: t.categoryId === id ? undefined : t.categoryId,
+          splits: t.splits
+            ? t.splits.map((s) => (s.categoryId === id ? { ...s, categoryId: undefined } : s))
+            : undefined,
+        })),
         budgets: prev.budgets.map((b) => ({
           ...b,
           categoryIds: b.categoryIds.filter((cid) => cid !== id),
         })),
+        categoryRules: prev.categoryRules.filter((r) => r.categoryId !== id),
+        plannedPaymentRules: prev.plannedPaymentRules.map((r) =>
+          r.categoryId === id ? { ...r, categoryId: undefined } : r
+        ),
       }));
-      notify('Category removed', 'info');
+      notify('Category deleted', 'info', { label: 'Undo', onClick: undoLastChange });
     },
-    [notify]
+    [applyWithUndo, notify, undoLastChange]
   );
 
   const upsertCategoryRule = useCallback(
     (rule: Omit<CategoryRule, 'id'> & { id?: string }) => {
-      setData((prev) => {
+      updateDataTimestamped((prev) => {
         const id = rule.id ?? generateId();
         const exists = prev.categoryRules.some((r) => r.id === id);
-        const item: CategoryRule = { ...rule, id };
+        const nextRule: CategoryRule = { ...rule, id };
         return {
           ...prev,
           categoryRules: exists
-            ? prev.categoryRules.map((r) => (r.id === id ? item : r))
-            : [item, ...prev.categoryRules],
+            ? prev.categoryRules.map((r) => (r.id === id ? nextRule : r))
+            : [nextRule, ...prev.categoryRules],
         };
       });
-      notify(rule.id ? 'Rule updated' : 'Rule created', 'success');
+      notify(rule.id ? 'Rule updated' : 'Auto-category rule added', 'success');
     },
-    [notify]
+    [notify, updateDataTimestamped]
   );
 
   const deleteCategoryRule = useCallback(
     (id: string) => {
-      setData((prev) => ({
+      updateDataTimestamped((prev) => ({
         ...prev,
         categoryRules: prev.categoryRules.filter((r) => r.id !== id),
       }));
       notify('Rule deleted', 'info');
     },
-    [notify]
+    [notify, updateDataTimestamped]
   );
 
+  // Fixed synchronous rule count (no React batching race!)
   const applyRulesToUncategorized = useCallback(() => {
-    let matched = 0;
-    setData((prev) => {
-      const res = applyRulesToTransactions(prev.transactions, prev.categoryRules);
-      matched = res.matchedCount;
-      return { ...prev, transactions: res.updated };
-    });
-    notify(
-      matched > 0
-        ? `Auto-categorized ${matched} uncategorized transaction${matched === 1 ? '' : 's'}`
-        : 'No uncategorized transactions matched current rules',
-      matched > 0 ? 'success' : 'info'
-    );
-    return matched;
-  }, [notify]);
+    const res = applyRulesToTransactions(data.transactions, data.categoryRules);
+    if (res.matchedCount > 0) {
+      applyWithUndo((prev) => ({ ...prev, transactions: res.updated }));
+      notify(`Auto-categorized ${res.matchedCount} transactions`, 'success', {
+        label: 'Undo',
+        onClick: undoLastChange,
+      });
+    } else {
+      notify('No uncategorized transactions matched current rules', 'info');
+    }
+    return res.matchedCount;
+  }, [applyWithUndo, data.categoryRules, data.transactions, notify, undoLastChange]);
 
+  // Budgets
   const upsertBudget = useCallback(
     (budget: Omit<Budget, 'id' | 'orderId'> & { id?: string; orderId?: number }) => {
-      setData((prev) => {
+      updateDataTimestamped((prev) => {
         const id = budget.id ?? generateId();
         const exists = prev.budgets.some((b) => b.id === id);
-        const orderId = budget.orderId ?? prev.budgets.length;
-        const item: Budget = { ...budget, id, orderId };
+        const nextBudget: Budget = {
+          ...budget,
+          id,
+          orderId: budget.orderId ?? prev.budgets.length,
+        };
         return {
           ...prev,
-          budgets: exists ? prev.budgets.map((b) => (b.id === id ? item : b)) : [...prev.budgets, item],
+          budgets: exists
+            ? prev.budgets.map((b) => (b.id === id ? nextBudget : b))
+            : [...prev.budgets, nextBudget],
         };
       });
       notify(budget.id ? 'Budget updated' : 'Budget created', 'success');
     },
-    [notify]
+    [notify, updateDataTimestamped]
   );
 
   const deleteBudget = useCallback(
     (id: string) => {
-      setData((prev) => ({
+      applyWithUndo((prev) => ({
         ...prev,
         budgets: prev.budgets.filter((b) => b.id !== id),
       }));
-      notify('Budget deleted', 'info');
+      notify('Budget deleted', 'info', { label: 'Undo', onClick: undoLastChange });
     },
-    [notify]
+    [applyWithUndo, notify, undoLastChange]
   );
 
+  // Saving Goals
   const upsertSavingGoal = useCallback(
     (goal: Omit<SavingGoal, 'id' | 'orderNum'> & { id?: string; orderNum?: number }) => {
-      setData((prev) => {
+      updateDataTimestamped((prev) => {
         const id = goal.id ?? generateId();
         const exists = prev.savingGoals.some((g) => g.id === id);
-        const orderNum = goal.orderNum ?? prev.savingGoals.length;
-        const item: SavingGoal = { ...goal, id, orderNum };
+        const nextGoal: SavingGoal = {
+          ...goal,
+          id,
+          orderNum: goal.orderNum ?? prev.savingGoals.length,
+        };
         return {
           ...prev,
           savingGoals: exists
-            ? prev.savingGoals.map((g) => (g.id === id ? item : g))
-            : [...prev.savingGoals, item],
+            ? prev.savingGoals.map((g) => (g.id === id ? nextGoal : g))
+            : [...prev.savingGoals, nextGoal],
         };
       });
       notify(goal.id ? 'Saving goal updated' : 'Saving goal created', 'success');
     },
-    [notify]
+    [notify, updateDataTimestamped]
   );
 
   const adjustSavingGoalAmount = useCallback(
     (id: string, delta: number) => {
-      setData((prev) => ({
+      applyWithUndo((prev) => ({
         ...prev,
         savingGoals: prev.savingGoals.map((g) =>
           g.id === id ? { ...g, savedAmount: Math.max(0, Math.round((g.savedAmount + delta) * 100) / 100) } : g
         ),
       }));
-      notify(delta >= 0 ? 'Added funds to saving goal' : 'Withdrew from saving goal', 'success');
+      notify(delta >= 0 ? 'Added funds to saving pot' : 'Withdrew from saving pot', 'success', {
+        label: 'Undo',
+        onClick: undoLastChange,
+      });
     },
-    [notify]
+    [applyWithUndo, notify, undoLastChange]
   );
 
   const deleteSavingGoal = useCallback(
     (id: string) => {
-      setData((prev) => ({
+      applyWithUndo((prev) => ({
         ...prev,
         savingGoals: prev.savingGoals.filter((g) => g.id !== id),
       }));
-      notify('Saving goal removed', 'info');
+      notify('Saving goal deleted', 'info', { label: 'Undo', onClick: undoLastChange });
     },
-    [notify]
+    [applyWithUndo, notify, undoLastChange]
   );
 
+  // Loans & Records
   const upsertLoan = useCallback(
     (loan: Omit<Loan, 'id' | 'orderNum'> & { id?: string; orderNum?: number }) => {
-      setData((prev) => {
+      updateDataTimestamped((prev) => {
         const id = loan.id ?? generateId();
         const exists = prev.loans.some((l) => l.id === id);
-        const orderNum = loan.orderNum ?? prev.loans.length;
-        const item: Loan = { ...loan, id, orderNum };
+        const nextLoan: Loan = {
+          ...loan,
+          id,
+          orderNum: loan.orderNum ?? prev.loans.length,
+        };
         return {
           ...prev,
-          loans: exists ? prev.loans.map((l) => (l.id === id ? item : l)) : [...prev.loans, item],
+          loans: exists
+            ? prev.loans.map((l) => (l.id === id ? nextLoan : l))
+            : [...prev.loans, nextLoan],
         };
       });
       notify(loan.id ? 'Loan updated' : 'Loan added', 'success');
     },
-    [notify]
+    [notify, updateDataTimestamped]
   );
 
   const deleteLoan = useCallback(
     (id: string) => {
-      setData((prev) => ({
+      applyWithUndo((prev) => ({
         ...prev,
         loans: prev.loans.filter((l) => l.id !== id),
         loanRecords: prev.loanRecords.filter((r) => r.loanId !== id),
+        transactions: prev.transactions.filter((t) => t.loanId !== id),
       }));
-      notify('Loan deleted', 'info');
+      notify('Loan deleted', 'info', { label: 'Undo', onClick: undoLastChange });
     },
-    [notify]
+    [applyWithUndo, notify, undoLastChange]
   );
 
   const addLoanRecord = useCallback(
     (record: Omit<LoanRecord, 'id'>, createLinkedTransaction = false) => {
-      setData((prev) => {
-        const id = generateId();
-        const item: LoanRecord = { ...record, id };
-        const loan = prev.loans.find((l) => l.id === record.loanId);
-        let transactions = prev.transactions;
-        if (createLinkedTransaction && record.accountId && loan) {
-          const isIncome =
-            (loan.type === 'LEND' && record.loanRecordType === 'DECREASE') ||
-            (loan.type === 'BORROW' && record.loanRecordType === 'INCREASE');
-          transactions = [
-            {
+      applyWithUndo((prev) => {
+        const recId = generateId();
+        const nextRec: LoanRecord = { ...record, id: recId };
+        let nextTransactions = prev.transactions;
+
+        if (createLinkedTransaction && record.accountId) {
+          const loan = prev.loans.find((l) => l.id === record.loanId);
+          if (loan) {
+            // Fixed interest sign: interest on a BORROW loan is always EXPENSE; on LEND it is INCOME.
+            let txType: 'INCOME' | 'EXPENSE';
+            if (record.interest) {
+              txType = loan.type === 'BORROW' ? 'EXPENSE' : 'INCOME';
+            } else if (loan.type === 'BORROW') {
+              txType = record.loanRecordType === 'DECREASE' ? 'EXPENSE' : 'INCOME';
+            } else {
+              txType = record.loanRecordType === 'DECREASE' ? 'INCOME' : 'EXPENSE';
+            }
+
+            const linkedTrn: Transaction = {
               id: generateId(),
-              type: isIncome ? 'INCOME' : 'EXPENSE',
+              type: txType,
               accountId: record.accountId,
               amount: record.amount,
-              title: `${loan.name} (${record.interest ? 'Interest' : record.loanRecordType === 'DECREASE' ? 'Repayment' : 'Top-up'})`,
+              title: `${loan.name} — ${record.interest ? 'Interest' : record.loanRecordType === 'DECREASE' ? 'Repayment' : 'Added'}`,
               description: record.note,
               dateTime: record.dateTime,
               loanId: loan.id,
-              loanRecordId: id,
-            },
-            ...transactions,
-          ];
+              loanRecordId: recId,
+            };
+            nextTransactions = [linkedTrn, ...prev.transactions];
+          }
         }
+
         return {
           ...prev,
-          loanRecords: [item, ...prev.loanRecords],
-          transactions,
+          loanRecords: [nextRec, ...prev.loanRecords],
+          transactions: nextTransactions,
         };
       });
-      notify('Loan record added', 'success');
+      notify('Loan record added', 'success', { label: 'Undo', onClick: undoLastChange });
     },
-    [notify]
+    [applyWithUndo, notify, undoLastChange]
   );
 
   const deleteLoanRecord = useCallback(
     (id: string) => {
-      setData((prev) => ({
+      applyWithUndo((prev) => ({
         ...prev,
         loanRecords: prev.loanRecords.filter((r) => r.id !== id),
+        transactions: prev.transactions.filter((t) => t.loanRecordId !== id),
       }));
-      notify('Record deleted', 'info');
+      notify('Loan record removed', 'info', { label: 'Undo', onClick: undoLastChange });
     },
-    [notify]
+    [applyWithUndo, notify, undoLastChange]
   );
 
+  // Planned Payments
   const upsertPlannedRule = useCallback(
     (rule: Omit<PlannedPaymentRule, 'id'> & { id?: string }) => {
-      setData((prev) => {
+      updateDataTimestamped((prev) => {
         const id = rule.id ?? generateId();
         const exists = prev.plannedPaymentRules.some((r) => r.id === id);
-        const item: PlannedPaymentRule = { ...rule, id };
+        const nextRule: PlannedPaymentRule = { ...rule, id };
         return {
           ...prev,
           plannedPaymentRules: exists
-            ? prev.plannedPaymentRules.map((r) => (r.id === id ? item : r))
-            : [...prev.plannedPaymentRules, item],
+            ? prev.plannedPaymentRules.map((r) => (r.id === id ? nextRule : r))
+            : [...prev.plannedPaymentRules, nextRule],
         };
       });
-      notify(rule.id ? 'Planned payment updated' : 'Planned payment added', 'success');
+      notify(rule.id ? 'Planned payment updated' : 'Planned payment created', 'success');
     },
-    [notify]
+    [notify, updateDataTimestamped]
   );
 
   const deletePlannedRule = useCallback(
     (id: string) => {
-      setData((prev) => ({
+      applyWithUndo((prev) => ({
         ...prev,
         plannedPaymentRules: prev.plannedPaymentRules.filter((r) => r.id !== id),
       }));
-      notify('Planned payment removed', 'info');
+      notify('Planned payment deleted', 'info', { label: 'Undo', onClick: undoLastChange });
     },
-    [notify]
+    [applyWithUndo, notify, undoLastChange]
   );
 
   const payPlannedRule = useCallback(
     (ruleId: string) => {
-      setData((prev) => {
+      applyWithUndo((prev) => {
         const rule = prev.plannedPaymentRules.find((r) => r.id === ruleId);
         if (!rule) return prev;
         const newTrn: Transaction = {
@@ -654,7 +1020,7 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           accountId: rule.accountId,
           amount: rule.amount,
           categoryId: rule.categoryId,
-          title: rule.title,
+          title: rule.title || 'Planned Payment',
           description: rule.description,
           dateTime: new Date().toISOString(),
           recurringRuleId: rule.id,
@@ -663,7 +1029,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const nextRules = rule.oneTime
           ? prev.plannedPaymentRules.filter((r) => r.id !== ruleId)
           : prev.plannedPaymentRules.map((r) =>
-              r.id === ruleId ? { ...r, startDate: advanceDate(r.startDate, r.intervalN, r.intervalType) } : r
+              r.id === ruleId
+                ? { ...r, startDate: advanceDate(r.startDate, r.intervalN, r.intervalType) }
+                : r
             );
         return {
           ...prev,
@@ -671,59 +1039,70 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           plannedPaymentRules: nextRules,
         };
       });
-      notify('Planned payment recorded', 'success');
+      notify('Payment recorded', 'success', { label: 'Undo', onClick: undoLastChange });
     },
-    [notify]
+    [applyWithUndo, notify, undoLastChange]
   );
 
   const skipPlannedRule = useCallback(
     (ruleId: string) => {
-      setData((prev) => {
+      applyWithUndo((prev) => {
         const rule = prev.plannedPaymentRules.find((r) => r.id === ruleId);
         if (!rule) return prev;
         const nextRules = rule.oneTime
           ? prev.plannedPaymentRules.filter((r) => r.id !== ruleId)
           : prev.plannedPaymentRules.map((r) =>
-              r.id === ruleId ? { ...r, startDate: advanceDate(r.startDate, r.intervalN, r.intervalType) } : r
+              r.id === ruleId
+                ? { ...r, startDate: advanceDate(r.startDate, r.intervalN, r.intervalType) }
+                : r
             );
         return { ...prev, plannedPaymentRules: nextRules };
       });
-      notify('Skipped to next occurrence', 'info');
+      notify('Occurrence skipped', 'info', { label: 'Undo', onClick: undoLastChange });
     },
-    [notify]
+    [applyWithUndo, notify, undoLastChange]
   );
 
+  // Exchange rates
   const upsertExchangeRate = useCallback(
     (rate: ExchangeRate) => {
-      setData((prev) => {
+      updateDataTimestamped((prev) => {
         const base = rate.baseCurrency.toUpperCase();
         const cur = rate.currency.toUpperCase();
         const exists = prev.exchangeRates.some(
           (r) => r.baseCurrency.toUpperCase() === base && r.currency.toUpperCase() === cur
         );
-        const nextItem: ExchangeRate = { ...rate, baseCurrency: base, currency: cur };
+        const normalized: ExchangeRate = { ...rate, baseCurrency: base, currency: cur };
         return {
           ...prev,
           exchangeRates: exists
             ? prev.exchangeRates.map((r) =>
-                r.baseCurrency.toUpperCase() === base && r.currency.toUpperCase() === cur ? nextItem : r
+                r.baseCurrency.toUpperCase() === base && r.currency.toUpperCase() === cur ? normalized : r
               )
-            : [...prev.exchangeRates, nextItem],
+            : [...prev.exchangeRates, normalized],
         };
       });
-      notify(`Rate saved for ${rate.currency.toUpperCase()}`, 'success');
+      notify('Exchange rate saved', 'success');
     },
-    [notify]
+    [notify, updateDataTimestamped]
   );
 
-  const deleteExchangeRate = useCallback((baseCurrency: string, currency: string) => {
-    setData((prev) => ({
-      ...prev,
-      exchangeRates: prev.exchangeRates.filter(
-        (r) => !(r.baseCurrency === baseCurrency && r.currency === currency)
-      ),
-    }));
-  }, []);
+  const deleteExchangeRate = useCallback(
+    (baseCurrency: string, currency: string) => {
+      updateDataTimestamped((prev) => ({
+        ...prev,
+        exchangeRates: prev.exchangeRates.filter(
+          (r) =>
+            !(
+              r.baseCurrency.toUpperCase() === baseCurrency.toUpperCase() &&
+              r.currency.toUpperCase() === currency.toUpperCase()
+            )
+        ),
+      }));
+      notify('Exchange rate removed', 'info');
+    },
+    [notify, updateDataTimestamped]
+  );
 
   const syncExchangeRates = useCallback(async (): Promise<boolean> => {
     for (const url of EUR_API_URLS) {
@@ -731,20 +1110,20 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const res = await fetch(url);
         if (!res.ok) continue;
         const json = (await res.json()) as { eur?: Record<string, number> };
-        const rates = json?.eur;
+        const rates = json.eur;
         if (!rates) continue;
-        const major = ['USD', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'CNY', 'INR', 'BRL', 'MXN', 'SEK', 'PLN', 'BGN', 'SGD'];
-        setData((prev) => {
+
+        const targetCodes = ['USD', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'CNY', 'INR', 'BRL', 'MXN', 'SEK', 'PLN', 'BGN', 'SGD'];
+        updateDataTimestamped((prev) => {
           const existingManual = new Set(
             prev.exchangeRates
               .filter((r) => r.manualOverride)
-              .map((r) => `${r.baseCurrency}:${r.currency}`)
+              .map((r) => `${r.baseCurrency.toUpperCase()}:${r.currency.toUpperCase()}`)
           );
-          const merged = new Map<string, ExchangeRate>();
-          for (const r of prev.exchangeRates) {
-            merged.set(`${r.baseCurrency}:${r.currency}`, r);
-          }
-          for (const code of major) {
+          const merged = new Map(
+            prev.exchangeRates.map((r) => [`${r.baseCurrency.toUpperCase()}:${r.currency.toUpperCase()}`, r])
+          );
+          for (const code of targetCodes) {
             const val = rates[code.toLowerCase()];
             const key = `EUR:${code}`;
             if (typeof val === 'number' && val > 0 && !existingManual.has(key)) {
@@ -766,33 +1145,42 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     notify('Could not reach exchange rate feed — using saved rates', 'error');
     return false;
-  }, [notify]);
+  }, [notify, updateDataTimestamped]);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
-    setData((prev) => {
+    setBundle((prev) => {
       const onlySyncTimestamp =
         patch.webdav &&
         Object.keys(patch).length === 1 &&
         patch.webdav.lastSyncAt &&
-        patch.webdav.lastSyncAt !== prev.settings.webdav?.lastSyncAt;
+        patch.webdav.lastSyncAt !== prev.data.settings.webdav?.lastSyncAt;
       return {
         ...prev,
-        updatedAt: onlySyncTimestamp ? prev.updatedAt : new Date().toISOString(),
-        settings: { ...prev.settings, ...patch },
+        data: {
+          ...prev.data,
+          updatedAt: onlySyncTimestamp ? prev.data.updatedAt : new Date().toISOString(),
+          settings: { ...prev.data.settings, ...patch },
+        },
       };
     });
   }, []);
 
-  const updateFeatures = useCallback((patch: Partial<FeatureFlags>) => {
-    setData((prev) => ({
-      ...prev,
-      features: { ...prev.features, ...patch },
-    }));
-  }, []);
+  const updateFeatures = useCallback(
+    (patch: Partial<FeatureFlags>) => {
+      updateDataTimestamped((prev) => ({
+        ...prev,
+        features: { ...prev.features, ...patch },
+      }));
+    },
+    [updateDataTimestamped]
+  );
 
   const replaceAllData = useCallback(
     (next: IvyWalletData) => {
-      setData(normalizeWalletData({ ...next, updatedAt: new Date().toISOString() }));
+      setBundle({
+        data: normalizeWalletData({ ...next, updatedAt: new Date().toISOString() }),
+        undoStack: [],
+      });
       notify('Data restored successfully', 'success');
     },
     [notify]
@@ -809,23 +1197,19 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [applyWithUndo, notify, undoLastChange]
   );
 
-  const resetDemoData = useCallback(() => {
-    setData(createSeedData());
-    notify('Sample data restored', 'info');
-  }, [notify]);
-
   const clearAllData = useCallback(() => {
     const seed = createSeedData();
     applyWithUndo(() => ({
       ...seed,
+      settings: { ...seed.settings, onboardingDismissed: true },
       accounts: [
         { id: generateId(), name: 'Cash', currency: seed.settings.currency, color: '#12B880', icon: 'banknote', includeInBalance: true, orderNum: 0 },
       ],
-      categories: [],
+      categories: seed.categories,
       transactions: [],
       budgets: [],
       savingGoals: [],
-      categoryRules: [],
+      categoryRules: seed.categoryRules,
       loans: [],
       loanRecords: [],
       plannedPaymentRules: [],
@@ -847,6 +1231,13 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         undoLastChange,
         notify,
         dismissToast,
+        isDemoMode,
+        enterDemoMode,
+        exitDemoMode,
+        isLocalVaultLocked,
+        unlockEncryptedLocalVault,
+        enableLocalEncryption,
+        disableLocalEncryption,
         upsertTransaction,
         deleteTransaction,
         bulkDeleteTransactions,
@@ -879,7 +1270,6 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         updateFeatures,
         replaceAllData,
         mergeRemoteData,
-        resetDemoData,
         clearAllData,
       }}
     >

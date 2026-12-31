@@ -20,7 +20,7 @@ export type CsvPresetId =
 
 export const BANK_CSV_PRESETS: { id: CsvPresetId; label: string; hint: string }[] = [
   { id: 'auto', label: 'Auto-Detect Format (DE / AT / CH)', hint: 'Erkennt ING, DKB, Sparkasse, Erste Bank George, Raiffeisen, PostFinance, UBS, N26, Revolut automatisch' },
-  { id: 'ivy', label: 'Ivy Wallet / Ivy Libre', hint: '15-Spalten Standard Ivy CSV Export' },
+  { id: 'ivy', label: 'Ivy Wallet / Ivy Libre', hint: 'Standard Ivy CSV Export (inkl. Tags & Splits)' },
   { id: 'ing', label: 'ING (DE)', hint: 'Semikolon CSV: Buchung, Auftraggeber/Empfänger, Verwendungszweck, Betrag' },
   { id: 'dkb', label: 'DKB (DE)', hint: 'Semikolon CSV: Buchungsdatum, Zahlungsempfänger*in, Betrag (€)' },
   { id: 'sparkasse', label: 'Sparkasse (DE - CAMT)', hint: 'Semikolon CSV: Buchungstag, Begünstigter/Zahlungspflichtiger, Betrag' },
@@ -51,6 +51,9 @@ export const IVY_CSV_COLUMNS = [
   'Description',
   'Due Date',
   'ID',
+  'Tags',
+  'Splits',
+  'Attachments',
 ];
 
 function escapeCsvCell(val: string | number | undefined | null): string {
@@ -73,14 +76,25 @@ export function exportTransactionsToCsv(
   for (const t of transactions) {
     const acc = accMap.get(t.accountId);
     const toAcc = t.toAccountId ? accMap.get(t.toAccountId) : undefined;
+    const hasSplits = Boolean(t.splits && t.splits.length > 0);
     const cat = t.categoryId ? catMap.get(t.categoryId) : undefined;
+
+    const splitsSerialized = hasSplits
+      ? t.splits!
+          .map((s) => `${catMap.get(s.categoryId ?? '')?.name ?? 'Uncategorized'}:${s.amount.toFixed(2)}`)
+          .join(' | ')
+      : '';
+    const tagsSerialized = t.tags && t.tags.length > 0 ? t.tags.map((tg) => `#${tg}`).join(' ') : '';
+    const attachmentsSerialized =
+      t.attachments && t.attachments.length > 0 ? t.attachments.map((a) => a.name).join(' | ') : '';
+
     const cells = [
       t.dateTime,
       t.title ?? '',
-      cat?.name ?? '',
+      hasSplits ? 'Split' : cat?.name ?? '',
       acc?.name ?? 'Default',
       t.type === 'EXPENSE' ? -Math.abs(t.amount) : t.amount,
-      acc?.currency ?? 'USD',
+      acc?.currency ?? 'EUR',
       t.type,
       t.type === 'TRANSFER' ? t.amount : '',
       t.type === 'TRANSFER' ? acc?.currency ?? '' : '',
@@ -90,6 +104,9 @@ export function exportTransactionsToCsv(
       t.description ?? '',
       t.dueDate ?? '',
       t.id,
+      tagsSerialized,
+      splitsSerialized,
+      attachmentsSerialized,
     ];
     rows.push(cells.map(escapeCsvCell).join(','));
   }
@@ -123,19 +140,16 @@ function parseCsvLine(line: string, delimiter: string): string[] {
 export function parseFlexibleAmount(raw: string): number {
   let s = raw.replace(/\s+/g, '').replace(/[€$£¥CHF]/gi, '').trim();
   if (!s) return NaN;
-  // Handle Swiss thousand separator apostrophes: "1'234.50" or "1’234.50"
   s = s.replace(/['’]/g, '');
   const hasComma = s.includes(',');
   const hasDot = s.includes('.');
   if (hasComma && hasDot) {
-    // Whichever appears last is the decimal separator
     if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
       s = s.replace(/\./g, '').replace(',', '.');
     } else {
       s = s.replace(/,/g, '');
     }
   } else if (hasComma) {
-    // e.g. "-45,90" -> "-45.90"
     s = s.replace(',', '.');
   }
   const num = parseFloat(s.replace(/[^0-9.\-]/g, ''));
@@ -145,7 +159,6 @@ export function parseFlexibleAmount(raw: string): number {
 export function parseFlexibleDate(raw: string): string {
   const s = raw.trim();
   if (!s) return new Date().toISOString();
-  // German DD.MM.YYYY or DD.MM.YY
   const deMatch = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{2,4})/);
   if (deMatch) {
     const day = parseInt(deMatch[1], 10);
@@ -170,6 +183,7 @@ export interface CsvImportOptions {
   preset?: CsvPresetId;
   targetAccountId?: string;
   skipDuplicates?: boolean;
+  detectInternalTransfers?: boolean;
   existingTransactions?: Transaction[];
   rules?: CategoryRule[];
 }
@@ -180,9 +194,13 @@ export interface CsvImportResult {
   newCategories: Category[];
   duplicateCount: number;
   autoCategorizedCount: number;
+  detectedTransfersCount: number;
   failedRows: number;
   detectedPreset: CsvPresetId;
+  headers: string[];
 }
+
+const COUNTERPARTY_ACCOUNT_HEADER_RE = /(partner|empfänger|empfaenger|begünstigt|beguenstigt|gegenkonto|auftraggeber|gläubiger|glaeubiger|iban|bic)/i;
 
 export function importTransactionsFromCsv(
   csvText: string,
@@ -199,12 +217,13 @@ export function importTransactionsFromCsv(
       newCategories: [],
       duplicateCount: 0,
       autoCategorizedCount: 0,
+      detectedTransfersCount: 0,
       failedRows: 0,
       detectedPreset: options.preset ?? 'generic',
+      headers: [],
     };
   }
 
-  // Locate header row (banks like ING/DKB often have 4-12 metadata lines before the actual CSV header)
   let headerRowIdx = 0;
   for (let i = 0; i < Math.min(20, lines.length - 1); i++) {
     const low = lines[i].toLowerCase();
@@ -221,9 +240,9 @@ export function importTransactionsFromCsv(
 
   const headerLine = lines[headerRowIdx];
   const delimiter = headerLine.split(';').length > headerLine.split(',').length ? ';' : ',';
-  const headers = parseCsvLine(headerLine, delimiter).map((h) => h.toLowerCase());
+  const rawHeaders = parseCsvLine(headerLine, delimiter);
+  const headers = rawHeaders.map((h) => h.toLowerCase());
 
-  // Auto-detect preset if requested
   let detectedPreset: CsvPresetId = options.preset && options.preset !== 'auto' ? options.preset : 'generic';
   if (!options.preset || options.preset === 'auto') {
     const joined = headers.join('|');
@@ -251,7 +270,19 @@ export function importTransactionsFromCsv(
   const titleIdx = findCol('title', 'partnername', 'auftraggeber', 'zahlungsempfänger', 'begünstigter', 'payee', 'empfänger', 'partner', 'avisierungstext', 'description', 'name');
   const descIdx = findCol('verwendungszweck', 'payment reference', 'buchungstext', 'text', 'mitteilung', 'zahlungsreferenz', 'kundenreferenz', 'description', 'memo', 'note');
   const catIdx = findCol('category', 'kategorie');
-  const accIdx = findCol('account', 'konto', 'kontonummer', 'iban');
+  const tagsIdx = findCol('tags');
+
+  // CRITICAL FIX: Never treat Partner-IBAN / Empfänger-IBAN / Gegenkonto as the user's own account!
+  // Only read an Account column for Ivy exports or when no targetAccountId was explicitly selected.
+  let accIdx = -1;
+  if (detectedPreset === 'ivy' || !options.targetAccountId) {
+    accIdx = headers.findIndex(
+      (h) =>
+        (h === 'account' || h === 'konto' || h === 'kontoname') &&
+        !COUNTERPARTY_ACCOUNT_HEADER_RE.test(h)
+    );
+  }
+
   const amtIdx = findCol('amount', 'betrag');
   const debitIdx = findCol('belastung', 'lastschrift in chf', 'lastschrift', 'auszahlung', 'debit');
   const creditIdx = findCol('gutschrift in chf', 'gutschrift', 'einzahlung', 'credit');
@@ -298,7 +329,7 @@ export function importTransactionsFromCsv(
 
   const ensureCategory = (name: string): Category | undefined => {
     const trimmed = name.trim();
-    if (!trimmed) return undefined;
+    if (!trimmed || trimmed.toLowerCase() === 'split') return undefined;
     const key = trimmed.toLowerCase();
     const found = catByName.get(key);
     if (found) return found;
@@ -316,6 +347,7 @@ export function importTransactionsFromCsv(
 
   let duplicateCount = 0;
   let autoCategorizedCount = 0;
+  let detectedTransfersCount = 0;
   let failedRows = 0;
 
   for (let i = headerRowIdx + 1; i < lines.length; i++) {
@@ -345,7 +377,7 @@ export function importTransactionsFromCsv(
           ? ensureAccount(cols[accIdx], curIdx >= 0 ? cols[curIdx] : baseCurrency)
           : defaultAccount ?? ensureAccount('Main Account', curIdx >= 0 ? cols[curIdx] : baseCurrency);
 
-      const toAcc =
+      let toAcc =
         type === 'TRANSFER' && toAccIdx >= 0 && cols[toAccIdx]
           ? ensureAccount(cols[toAccIdx], baseCurrency)
           : undefined;
@@ -358,6 +390,21 @@ export function importTransactionsFromCsv(
       const dateTime = dateIdx >= 0 && cols[dateIdx] ? parseFlexibleDate(cols[dateIdx]) : new Date().toISOString();
       const absAmount = Math.abs(rawAmt);
 
+      // Optional smart internal transfer detection against other own accounts
+      if (options.detectInternalTransfers && type !== 'TRANSFER' && existingAccounts.length >= 2) {
+        const hay = `${title ?? ''} ${description ?? ''}`.toLowerCase();
+        const otherOwnAcc = existingAccounts.find(
+          (a) => a.id !== acc.id && a.name.trim().length >= 3 && hay.includes(a.name.toLowerCase())
+        );
+        if (otherOwnAcc && (hay.includes('umbuch') || hay.includes('transfer') || hay.includes('übertrag') || hay.includes('spar'))) {
+          if (type === 'EXPENSE') {
+            type = 'TRANSFER';
+            toAcc = otherOwnAcc;
+            detectedTransfersCount++;
+          }
+        }
+      }
+
       // Duplicate detection
       const fp = transactionFingerprint({ dateTime, amount: absAmount, type, title });
       if (options.skipDuplicates && existingFingerprints.has(fp)) {
@@ -366,9 +413,18 @@ export function importTransactionsFromCsv(
       }
       existingFingerprints.add(fp);
 
+      // Parse tags if exported
+      const rawTags = tagsIdx >= 0 ? cols[tagsIdx] ?? '' : '';
+      const parsedTags = rawTags
+        ? rawTags
+            .split(/[\s,]+/)
+            .map((t) => t.replace(/^#+/, '').trim().toLowerCase())
+            .filter(Boolean)
+        : [];
+
       // Category via CSV column OR auto-categorization rules
       let cat = catIdx >= 0 ? ensureCategory(cols[catIdx] || '') : undefined;
-      if (!cat && options.rules && options.rules.length > 0) {
+      if (!cat && type !== 'TRANSFER' && options.rules && options.rules.length > 0) {
         const matchedRule = matchCategoryRule(title, description, type, options.rules);
         if (matchedRule) {
           cat = existingCategories.find((c) => c.id === matchedRule.categoryId);
@@ -385,7 +441,8 @@ export function importTransactionsFromCsv(
         amount: absAmount,
         toAccountId: toAcc?.id,
         toAmount: toAcc ? (Number.isFinite(recAmt) && recAmt > 0 ? Math.abs(recAmt) : absAmount) : undefined,
-        categoryId: cat?.id,
+        categoryId: type !== 'TRANSFER' ? cat?.id : undefined,
+        tags: parsedTags.length > 0 ? parsedTags : undefined,
         title,
         description,
         dateTime,
@@ -401,13 +458,15 @@ export function importTransactionsFromCsv(
     newCategories,
     duplicateCount,
     autoCategorizedCount,
+    detectedTransfersCount,
     failedRows,
     detectedPreset,
+    headers: rawHeaders,
   };
 }
 
-export function downloadFile(content: string, filename: string, mimeType: string) {
-  const blob = new Blob([content], { type: mimeType });
+export function downloadFile(content: string | Blob, filename: string, mimeType?: string) {
+  const blob = content instanceof Blob ? content : new Blob([content], { type: mimeType ?? 'text/plain;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

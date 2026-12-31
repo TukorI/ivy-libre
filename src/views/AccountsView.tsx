@@ -11,7 +11,7 @@ import { PeriodSelector } from '../components/PeriodSelector';
 export const AccountsView: React.FC<{ onFilterTransactionsByAccount?: (accountId: string) => void }> = ({
   onFilterTransactionsByAccount,
 }) => {
-  const { data, periodTransactions, upsertAccount, deleteAccount } = useWallet();
+  const { data, periodTransactions, upsertAccount, deleteAccount, upsertTransaction } = useWallet();
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Account | null>(null);
   const [name, setName] = useState('');
@@ -20,8 +20,6 @@ export const AccountsView: React.FC<{ onFilterTransactionsByAccount?: (accountId
   const [icon, setIcon] = useState('landmark');
   const [includeInBalance, setIncludeInBalance] = useState(true);
   const [initialBalance, setInitialBalance] = useState('');
-
-  const { upsertTransaction } = useWallet();
 
   const totalBalance = useMemo(
     () => computeWalletBalance(data.accounts, data.transactions, data.settings.currency, data.exchangeRates),

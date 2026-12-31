@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Trash2, ArrowRight, Calculator, Split, Plus, X, Paperclip, Download, FileText } from 'lucide-react';
+import { Trash2, ArrowRight, Calculator, Split, Plus, X, Paperclip, Download, FileText, Users, Sparkles } from 'lucide-react';
 import type { SplitPart, Transaction, TransactionAttachment, TransactionType } from '../types';
 import { useWallet } from '../store/useWalletStore';
 import { Modal } from './Modal';
@@ -17,7 +17,7 @@ interface TransactionModalProps {
   defaultAccountId?: string;
 }
 
-const SUGGESTED_TAGS = ['steuer', 'urlaub', 'erstattung', 'abo'];
+const SUGGESTED_TAGS = ['steuer', 'werbungskosten', 'urlaub', 'erstattung', 'abo'];
 
 export const TransactionModal: React.FC<TransactionModalProps> = ({
   open,
@@ -26,7 +26,8 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   editing = null,
   defaultAccountId,
 }) => {
-  const { data, upsertTransaction, deleteTransaction, notify } = useWallet();
+  const { data, upsertTransaction, deleteTransaction, upsertCategoryRule, notify } = useWallet();
+  const lang = data.settings.language === 'de' ? 'de' : 'en';
   const [type, setType] = useState<TransactionType>(initialType);
   const [amountInput, setAmountInput] = useState('');
   const [toAmountInput, setToAmountInput] = useState('');
@@ -44,8 +45,15 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [autoMatchedLabel, setAutoMatchedLabel] = useState('');
   const [dateTime, setDateTime] = useState(toDateTimeLocalValue());
   const [error, setError] = useState('');
+
+  // WG / Household Shared Split state (Improvement #8)
+  const [wgSplitEnabled, setWgSplitEnabled] = useState(false);
+  const [wgPartnerName, setWgPartnerName] = useState('');
+  const [wgSharePct, setWgSharePct] = useState(50);
+
   const receiptInputRef = useRef<HTMLInputElement>(null);
 
+  // Initialize form ONLY when modal opens or editing target changes (never wipe on background account array updates!)
   useEffect(() => {
     if (!open) return;
     setError('');
@@ -67,6 +75,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setAttachments(editing.attachments ?? []);
       setManualCategoryPicked(Boolean(editing.categoryId) || hasSplits);
       setDateTime(toDateTimeLocalValue(editing.dateTime));
+      setWgSplitEnabled(Boolean(editing.sharedSplit));
+      setWgPartnerName(editing.sharedSplit?.partnerName ?? '');
+      setWgSharePct(editing.sharedSplit?.partnerSharePct ?? 50);
     } else {
       const firstAcc = defaultAccountId ?? data.accounts[0]?.id ?? '';
       const secondAcc = data.accounts.find((a) => a.id !== firstAcc)?.id ?? '';
@@ -84,8 +95,12 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setAttachments([]);
       setManualCategoryPicked(false);
       setDateTime(toDateTimeLocalValue());
+      setWgSplitEnabled(false);
+      setWgPartnerName('');
+      setWgSharePct(50);
     }
-  }, [open, editing, initialType, defaultAccountId, data.accounts]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editing, initialType, defaultAccountId]);
 
   useEffect(() => {
     if (!open || manualCategoryPicked || splitEnabled || type === 'TRANSFER') return;
@@ -94,12 +109,12 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       const cat = data.categories.find((c) => c.id === matched.categoryId);
       if (cat) {
         setCategoryId(cat.id);
-        setAutoMatchedLabel(`Auto-matched via rule → ${cat.name}`);
+        setAutoMatchedLabel(lang === 'de' ? `Auto-Regel → ${cat.name}` : `Auto-matched via rule → ${cat.name}`);
         return;
       }
     }
     setAutoMatchedLabel('');
-  }, [open, title, description, type, manualCategoryPicked, splitEnabled, data.categoryRules, data.categories]);
+  }, [open, title, description, type, manualCategoryPicked, splitEnabled, data.categoryRules, data.categories, lang]);
 
   const sortedCategories = useMemo(() => {
     const list = [...data.categories];
@@ -118,6 +133,19 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     }
     return Array.from(set).filter((tg) => !tags.includes(tg)).slice(0, 6);
   }, [data.transactions, tags]);
+
+  const knownPartners = useMemo(() => {
+    const set = new Set<string>();
+    for (const l of data.loans) {
+      if (l.type === 'LEND' && l.name.startsWith('WG / ')) {
+        set.add(l.name.replace(/^WG \/ /, '').trim());
+      }
+    }
+    for (const t of data.transactions) {
+      if (t.sharedSplit?.partnerName) set.add(t.sharedSplit.partnerName);
+    }
+    return Array.from(set).slice(0, 5);
+  }, [data.loans, data.transactions]);
 
   const titleSuggestions = useMemo(() => {
     if (!data.features.showTitleSuggestions || !title.trim()) return [];
@@ -145,6 +173,8 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
   const splitSum = splits.reduce((sum, s) => sum + (Number.isFinite(s.amount) ? s.amount : 0), 0);
   const splitRemaining = evaluatedAmount !== null ? Math.round((evaluatedAmount - splitSum) * 100) / 100 : 0;
+  const wgPartnerAmount =
+    evaluatedAmount && evaluatedAmount > 0 ? Math.round(evaluatedAmount * (wgSharePct / 100) * 100) / 100 : 0;
 
   const addTag = (raw: string) => {
     const cleaned = raw.replace(/^#+/, '').trim().toLowerCase().replace(/\s+/g, '-');
@@ -186,19 +216,31 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     }
   };
 
+  const handleCreateRuleFromCurrent = () => {
+    if (!title.trim() || !categoryId || type === 'TRANSFER') return;
+    const keyword = title.trim().split(/\s+/).slice(0, 2).join(' ').toLowerCase();
+    upsertCategoryRule({
+      pattern: keyword,
+      matchMode: 'contains',
+      categoryId,
+      transactionType: type,
+      enabled: true,
+    });
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (evaluatedAmount === null || evaluatedAmount <= 0) {
-      setError('Enter a valid amount greater than 0.');
+      setError(lang === 'de' ? 'Bitte einen gültigen Betrag > 0 eingeben.' : 'Enter a valid amount greater than 0.');
       return;
     }
     if (!accountId) {
-      setError('Please select an account.');
+      setError(lang === 'de' ? 'Bitte ein Konto wählen.' : 'Please select an account.');
       return;
     }
     if (type === 'TRANSFER') {
       if (!toAccountId || toAccountId === accountId) {
-        setError('Choose a different destination account for a transfer.');
+        setError(lang === 'de' ? 'Bitte ein anderes Zielkonto wählen.' : 'Choose a different destination account for a transfer.');
         return;
       }
     }
@@ -207,11 +249,16 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     if (type !== 'TRANSFER' && splitEnabled) {
       const validParts = splits.filter((s) => s.amount > 0);
       if (validParts.length < 2) {
-        setError('Add at least two split parts with amounts greater than 0.');
+        setError(lang === 'de' ? 'Mindestens zwei Split-Teile > 0 erforderlich.' : 'Add at least two split parts with amounts greater than 0.');
         return;
       }
-      if (Math.abs(splitRemaining) > 0.02) {
-        setError(`Split parts must add up to ${evaluatedAmount.toFixed(2)} (remaining: ${splitRemaining.toFixed(2)}).`);
+      // Strict cent-exact check (<= 0.005)
+      if (Math.abs(splitRemaining) > 0.005) {
+        setError(
+          lang === 'de'
+            ? `Split-Beträge müssen exakt ${evaluatedAmount.toFixed(2)} ergeben (Rest: ${splitRemaining.toFixed(2)}).`
+            : `Split parts must add up exactly to ${evaluatedAmount.toFixed(2)} (remaining: ${splitRemaining.toFixed(2)}).`
+        );
         return;
       }
       finalSplits = validParts;
@@ -222,7 +269,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       if (isCrossCurrency && toAmountInput.trim()) {
         const parsed = evaluateMathExpression(toAmountInput);
         if (parsed === null || parsed <= 0) {
-          setError('Enter a valid destination amount.');
+          setError(lang === 'de' ? 'Ungültiger Zielbetrag.' : 'Enter a valid destination amount.');
           return;
         }
         finalToAmount = parsed;
@@ -236,6 +283,17 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     const pendingTag = tagDraft.replace(/^#+/, '').trim().toLowerCase().replace(/\s+/g, '-');
     const finalTags = pendingTag && !tags.includes(pendingTag) ? [...tags, pendingTag] : tags;
 
+    const finalSharedSplit =
+      type === 'EXPENSE' && wgSplitEnabled && wgPartnerName.trim() && wgPartnerAmount > 0
+        ? {
+            partnerName: wgPartnerName.trim(),
+            partnerSharePct: wgSharePct,
+            partnerAmount: wgPartnerAmount,
+            loanId: editing?.sharedSplit?.loanId,
+            loanRecordId: editing?.sharedSplit?.loanRecordId,
+          }
+        : undefined;
+
     const isoDate = dateTime ? new Date(dateTime).toISOString() : new Date().toISOString();
     upsertTransaction({
       id: editing?.id,
@@ -246,6 +304,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       toAmount: finalToAmount,
       categoryId: type !== 'TRANSFER' && !finalSplits && categoryId ? categoryId : undefined,
       splits: finalSplits,
+      sharedSplit: finalSharedSplit,
       tags: finalTags.length > 0 ? finalTags : undefined,
       attachments: attachments.length > 0 ? attachments : undefined,
       title: title.trim() || undefined,
@@ -256,7 +315,11 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   };
 
   return (
-    <Modal open={open} onClose={onClose} title={editing ? 'Edit Transaction' : 'New Transaction'}>
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={editing ? (lang === 'de' ? 'Buchung bearbeiten' : 'Edit Transaction') : lang === 'de' ? 'Neue Buchung' : 'New Transaction'}
+    >
       <form onSubmit={handleSubmit} className="space-y-4">
         {/* Segmented Type Selector */}
         <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#EBEBF0]/70 dark:bg-[#1C1C1F]">
@@ -277,7 +340,17 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                   active ? activeClass : 'text-[#74747A] hover:text-[#09090A] dark:hover:text-[#FAFAFC]'
                 }`}
               >
-                {t === 'INCOME' ? 'Income' : t === 'EXPENSE' ? 'Expense' : 'Transfer'}
+                {t === 'INCOME'
+                  ? lang === 'de'
+                    ? 'Einnahme'
+                    : 'Income'
+                  : t === 'EXPENSE'
+                  ? lang === 'de'
+                    ? 'Ausgabe'
+                    : 'Expense'
+                  : lang === 'de'
+                  ? 'Umbuchung'
+                  : 'Transfer'}
               </button>
             );
           })}
@@ -286,7 +359,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         {/* Amount */}
         <div>
           <label className="block text-xs font-medium text-[#74747A] mb-1.5">
-            Amount ({fromAcc?.currency ?? data.settings.currency})
+            {lang === 'de' ? 'Betrag' : 'Amount'} ({fromAcc?.currency ?? data.settings.currency})
           </label>
           <div className="relative">
             <input
@@ -294,7 +367,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               inputMode="decimal"
               value={amountInput}
               onChange={(e) => setAmountInput(e.target.value)}
-              placeholder="0.00 (supports e.g. 24 + 18.5)"
+              placeholder={lang === 'de' ? '0,00 (z. B. 24 + 18,50)' : '0.00 (supports e.g. 24 + 18.5)'}
               autoFocus
               className="w-full px-3.5 py-2.5 pr-10 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-lg font-bold font-mono tabular-nums text-[#09090A] dark:text-[#FAFAFC] focus:outline-none focus:ring-2 focus:ring-[#5C3DF5]/40"
             />
@@ -309,12 +382,22 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
         {/* Title */}
         <div className="relative">
-          <label className="block text-xs font-medium text-[#74747A] mb-1.5">Title</label>
+          <label className="block text-xs font-medium text-[#74747A] mb-1.5">
+            {lang === 'de' ? 'Titel / Empfänger' : 'Title'}
+          </label>
           <input
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder={type === 'TRANSFER' ? 'e.g. Savings Deposit' : 'e.g. Trader Joe’s Groceries'}
+            placeholder={
+              type === 'TRANSFER'
+                ? lang === 'de'
+                  ? 'z. B. Sparrate Tagesgeld'
+                  : 'e.g. Savings Deposit'
+                : lang === 'de'
+                ? 'z. B. REWE Wocheneinkauf'
+                : 'e.g. Grocery Store'
+            }
             className="w-full px-3.5 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm text-[#09090A] dark:text-[#FAFAFC] focus:outline-none focus:ring-2 focus:ring-[#5C3DF5]/40"
           />
           {titleSuggestions.length > 0 && (
@@ -337,7 +420,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         {type === 'TRANSFER' ? (
           <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] gap-2 items-end">
             <div>
-              <label className="block text-xs font-medium text-[#74747A] mb-1.5">From Account</label>
+              <label className="block text-xs font-medium text-[#74747A] mb-1.5">
+                {lang === 'de' ? 'Von Konto' : 'From Account'}
+              </label>
               <select
                 value={accountId}
                 onChange={(e) => setAccountId(e.target.value)}
@@ -352,7 +437,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             </div>
             <ArrowRight className="w-4 h-4 text-[#74747A] hidden sm:block mb-2.5" />
             <div>
-              <label className="block text-xs font-medium text-[#74747A] mb-1.5">To Account</label>
+              <label className="block text-xs font-medium text-[#74747A] mb-1.5">
+                {lang === 'de' ? 'Auf Konto' : 'To Account'}
+              </label>
               <select
                 value={toAccountId}
                 onChange={(e) => setToAccountId(e.target.value)}
@@ -370,7 +457,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           <div className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-[#74747A] mb-1.5">Account</label>
+                <label className="block text-xs font-medium text-[#74747A] mb-1.5">
+                  {lang === 'de' ? 'Konto' : 'Account'}
+                </label>
                 <select
                   value={accountId}
                   onChange={(e) => setAccountId(e.target.value)}
@@ -386,7 +475,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs font-medium text-[#74747A]">Category</label>
+                  <label className="block text-xs font-medium text-[#74747A]">
+                    {lang === 'de' ? 'Kategorie' : 'Category'}
+                  </label>
                   <button
                     type="button"
                     onClick={toggleSplitMode}
@@ -395,7 +486,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                     }`}
                   >
                     <Split className="w-3 h-3" />
-                    {splitEnabled ? 'Single Category' : 'Split'}
+                    {splitEnabled ? (lang === 'de' ? 'Einzelkategorie' : 'Single Category') : 'Split'}
                   </button>
                 </div>
 
@@ -410,20 +501,34 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                       }}
                       className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm focus:outline-none focus:ring-2 focus:ring-[#5C3DF5]/40"
                     >
-                      <option value="">Uncategorized</option>
+                      <option value="">{lang === 'de' ? 'Ohne Kategorie' : 'Uncategorized'}</option>
                       {sortedCategories.map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.name}
                         </option>
                       ))}
                     </select>
-                    {autoMatchedLabel && (
-                      <p className="mt-1 text-[11px] font-medium text-[#12B880]">{autoMatchedLabel}</p>
-                    )}
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      {autoMatchedLabel ? (
+                        <p className="text-[11px] font-medium text-[#12B880]">{autoMatchedLabel}</p>
+                      ) : (
+                        <span />
+                      )}
+                      {title.trim() && categoryId && (
+                        <button
+                          type="button"
+                          onClick={handleCreateRuleFromCurrent}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5C3DF5] hover:underline"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          {lang === 'de' ? 'Als Auto-Regel merken' : 'Save as rule'}
+                        </button>
+                      )}
+                    </div>
                   </>
                 ) : (
                   <p className="px-3 py-2 rounded-lg border border-[#5C3DF5]/30 bg-[#5C3DF5]/8 text-xs font-semibold text-[#5C3DF5]">
-                    Split across {splits.length} categories
+                    {lang === 'de' ? `Aufgeteilt auf ${splits.length} Kategorien` : `Split across ${splits.length} categories`}
                   </p>
                 )}
               </div>
@@ -435,10 +540,10 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                   <span className="font-semibold text-[#09090A] dark:text-[#FAFAFC]">Split Breakdown</span>
                   <span
                     className={`font-mono tabular-nums font-semibold ${
-                      Math.abs(splitRemaining) <= 0.02 ? 'text-[#12B880]' : 'text-[#F57A3D]'
+                      Math.abs(splitRemaining) <= 0.005 ? 'text-[#12B880]' : 'text-[#F57A3D]'
                     }`}
                   >
-                    Remaining: {splitRemaining.toFixed(2)}
+                    {lang === 'de' ? 'Rest' : 'Remaining'}: {splitRemaining.toFixed(2)}
                   </span>
                 </div>
 
@@ -453,7 +558,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                       }
                       className="flex-1 px-2.5 py-1.5 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-white dark:bg-[#141416] text-xs"
                     >
-                      <option value="">Uncategorized</option>
+                      <option value="">{lang === 'de' ? 'Ohne Kategorie' : 'Uncategorized'}</option>
                       {sortedCategories.map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.name}
@@ -504,9 +609,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                     className="inline-flex items-center gap-1 text-xs font-semibold text-[#5C3DF5] hover:underline"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    Add Split Row
+                    {lang === 'de' ? 'Split-Zeile hinzufügen' : 'Add Split Row'}
                   </button>
-                  {Math.abs(splitRemaining) > 0.01 && splits.length > 0 && (
+                  {Math.abs(splitRemaining) > 0.005 && splits.length > 0 && (
                     <button
                       type="button"
                       onClick={() =>
@@ -520,10 +625,87 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                       }
                       className="text-[11px] font-semibold text-[#74747A] hover:text-[#09090A] dark:hover:text-[#FAFAFC]"
                     >
-                      Fill remaining into last row
+                      {lang === 'de' ? 'Rest in letzte Zeile füllen' : 'Fill remaining into last row'}
                     </button>
                   )}
                 </div>
+              </div>
+            )}
+
+            {/* WG / Partner Shared Expense Split (Improvement #8) */}
+            {type === 'EXPENSE' && (
+              <div className="rounded-xl border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] p-3 space-y-2.5">
+                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#09090A] dark:text-[#FAFAFC]">
+                    <Users className="w-3.5 h-3.5 text-[#5C3DF5]" />
+                    {lang === 'de' ? 'Mit Partner / WG teilen (Ausgleich automatisch)' : 'Split with Partner / Roommate (auto-track owed)'}
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={wgSplitEnabled}
+                    onChange={(e) => setWgSplitEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-[#5C3DF5]"
+                  />
+                </label>
+
+                {wgSplitEnabled && (
+                  <div className="space-y-2 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <input
+                          type="text"
+                          value={wgPartnerName}
+                          onChange={(e) => setWgPartnerName(e.target.value)}
+                          placeholder={lang === 'de' ? 'Name (z. B. Alex)' : 'Partner name (e.g. Alex)'}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-white dark:bg-[#141416] text-xs"
+                        />
+                        {knownPartners.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {knownPartners.map((p) => (
+                              <button
+                                key={p}
+                                type="button"
+                                onClick={() => setWgPartnerName(p)}
+                                className="text-[10px] px-1.5 py-0.5 rounded bg-[#5C3DF5]/10 text-[#5C3DF5] font-semibold"
+                              >
+                                {p}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {[50, 33, 25].map((pct) => (
+                          <button
+                            key={pct}
+                            type="button"
+                            onClick={() => setWgSharePct(pct)}
+                            className={`px-2 py-1.5 rounded-md text-xs font-mono font-semibold border ${
+                              wgSharePct === pct
+                                ? 'bg-[#5C3DF5] text-white border-[#5C3DF5]'
+                                : 'border-[#EBEBF0] dark:border-[#2A2A2E] text-[#74747A]'
+                            }`}
+                          >
+                            {pct}%
+                          </button>
+                        ))}
+                        <input
+                          type="number"
+                          min="1"
+                          max="100"
+                          value={wgSharePct}
+                          onChange={(e) => setWgSharePct(Math.min(100, Math.max(1, parseInt(e.target.value, 10) || 50)))}
+                          className="w-16 px-2 py-1.5 rounded-md border border-[#EBEBF0] dark:border-[#2A2A2E] bg-white dark:bg-[#141416] text-xs font-mono text-right"
+                        />
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-[#74747A]">
+                      {lang === 'de'
+                        ? `${wgPartnerName || 'Partner'} schuldet dir ${wgPartnerAmount.toFixed(2)} ${fromAcc?.currency ?? data.settings.currency} (wird automatisch unter Kredite verbucht).`
+                        : `${wgPartnerName || 'Partner'} owes you ${wgPartnerAmount.toFixed(2)} ${fromAcc?.currency ?? data.settings.currency} (automatically tracked in Loans).`}
+                    </p>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -533,7 +715,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         {isCrossCurrency && toAcc && (
           <div>
             <label className="block text-xs font-medium text-[#74747A] mb-1.5">
-              Received Amount ({toAcc.currency}) — leave blank to auto-convert
+              {lang === 'de'
+                ? `Empfangener Betrag (${toAcc.currency}) — leer lassen für Auto-Umrechnung`
+                : `Received Amount (${toAcc.currency}) — leave blank to auto-convert`}
             </label>
             <input
               type="text"
@@ -581,7 +765,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
         {/* Tags (#steuer, #urlaub, ...) */}
         <div className="space-y-1.5">
-          <label className="block text-xs font-medium text-[#74747A]">Tags (optional, e.g. #steuer, #urlaub)</label>
+          <label className="block text-xs font-medium text-[#74747A]">
+            {lang === 'de' ? 'Tags (optional, z. B. #steuer, #werbungskosten)' : 'Tags (optional, e.g. #tax, #vacation)'}
+          </label>
           <div className="flex flex-wrap items-center gap-1.5">
             {tags.map((tg) => (
               <span
@@ -639,7 +825,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         {/* Date, Note & Receipt Attachments */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-medium text-[#74747A] mb-1.5">Date & Time</label>
+            <label className="block text-xs font-medium text-[#74747A] mb-1.5">
+              {lang === 'de' ? 'Datum & Uhrzeit' : 'Date & Time'}
+            </label>
             <input
               type="datetime-local"
               value={dateTime}
@@ -648,28 +836,32 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[#74747A] mb-1.5">Note (optional)</label>
+            <label className="block text-xs font-medium text-[#74747A] mb-1.5">
+              {lang === 'de' ? 'Notiz (optional)' : 'Note (optional)'}
+            </label>
             <input
               type="text"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Receipt note, details..."
+              placeholder={lang === 'de' ? 'Beleg-Notiz, Details…' : 'Receipt note, details...'}
               className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm focus:outline-none focus:ring-2 focus:ring-[#5C3DF5]/40"
             />
           </div>
         </div>
 
-        {/* Receipts / Attachments (IndexedDB + E2EE Vault) */}
+        {/* Receipts / Attachments */}
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <label className="text-xs font-medium text-[#74747A]">Receipts / PDFs (stored locally in IndexedDB)</label>
+            <label className="text-xs font-medium text-[#74747A]">
+              {lang === 'de' ? 'Belege / PDFs (lokal in IndexedDB)' : 'Receipts / PDFs (stored locally in IndexedDB)'}
+            </label>
             <button
               type="button"
               onClick={() => receiptInputRef.current?.click()}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F]"
             >
               <Paperclip className="w-3.5 h-3.5" />
-              Attach Photo / PDF
+              {lang === 'de' ? 'Foto / PDF anhängen' : 'Attach Photo / PDF'}
             </button>
             <input
               ref={receiptInputRef}
@@ -733,7 +925,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-[#F53D3D] hover:bg-[#F53D3D]/10 transition-colors"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              Delete
+              {lang === 'de' ? 'Löschen' : 'Delete'}
             </button>
           ) : (
             <span />
@@ -744,13 +936,13 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               onClick={onClose}
               className="px-4 py-2 rounded-lg text-xs font-semibold text-[#74747A] hover:bg-[#EBEBF0]/70 dark:hover:bg-[#232327] transition-colors"
             >
-              Cancel
+              {lang === 'de' ? 'Abbrechen' : 'Cancel'}
             </button>
             <button
               type="submit"
               className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#5C3DF5] hover:bg-[#4D33CC] transition-colors"
             >
-              {editing ? 'Save Changes' : 'Add Transaction'}
+              {editing ? (lang === 'de' ? 'Änderungen speichern' : 'Save Changes') : lang === 'de' ? 'Buchung speichern' : 'Add Transaction'}
             </button>
           </div>
         </div>

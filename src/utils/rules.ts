@@ -41,7 +41,8 @@ export function applyRulesToTransactions(
 ): { updated: Transaction[]; matchedCount: number } {
   let matchedCount = 0;
   const updated = transactions.map((t) => {
-    if (t.categoryId || t.type === 'TRANSFER') return t;
+    // Never overwrite already categorized, transfer, or split transactions
+    if (t.categoryId || (t.splits && t.splits.length > 0) || t.type === 'TRANSFER') return t;
     const match = matchCategoryRule(t.title, t.description, t.type, rules);
     if (match) {
       matchedCount++;

@@ -1,352 +1,554 @@
-import React, { useState, useRef } from 'react';
-import { Camera, Upload, Sparkles, Check, FileText, AlertCircle, RefreshCw } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Camera, Upload, Sparkles, Check, QrCode, FileText, X } from 'lucide-react';
+import jsQR from 'jsqr';
 import { Modal } from './Modal';
 import { useWallet } from '../store/useWalletStore';
-import { useT } from '../i18n/translations';
+import { readReceiptFile } from '../utils/pin';
+import {
+  parseOcrReceiptText,
+  parseQrPaymentText,
+  runLocalReceiptOcr,
+  scanQrFromImageDataUrl,
+} from '../utils/receiptParser';
+import { matchCategoryRule } from '../utils/rules';
+import { generateId } from '../utils/math';
+import type { TransactionAttachment } from '../types';
 
 interface ReceiptScannerModalProps {
   open: boolean;
   onClose: () => void;
 }
 
-interface SampleReceipt {
-  title: string;
-  merchant: string;
-  amount: number;
-  currency: string;
-  categoryHint: string;
-  date: string;
-  sampleImage: string;
-}
-
-const SAMPLE_RECEIPTS: SampleReceipt[] = [
-  {
-    title: 'REWE Supermarkt',
-    merchant: 'REWE Markt GmbH',
-    amount: 34.85,
-    currency: 'EUR',
-    categoryHint: 'Food & Groceries',
-    date: new Date().toISOString().slice(0, 10),
-    sampleImage: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200" viewBox="0 0 300 200"><rect width="300" height="200" fill="%23f4f4f6"/><text x="150" y="40" font-family="monospace" font-size="14" font-weight="bold" text-anchor="middle" fill="%23111">REWE MARKT GMBH</text><text x="150" y="70" font-family="monospace" font-size="11" text-anchor="middle" fill="%23555">Bio Avocados 2.99</text><text x="150" y="90" font-family="monospace" font-size="11" text-anchor="middle" fill="%23555">Vollmilch 1.19</text><text x="150" y="110" font-family="monospace" font-size="11" text-anchor="middle" fill="%23555">Vollkornbrot 2.49</text><line x1="50" y1="130" x2="250" y2="130" stroke="%23ccc" stroke-dasharray="4"/><text x="150" y="160" font-family="monospace" font-size="14" font-weight="bold" text-anchor="middle" fill="%2312b880">SUMME: 34.85 EUR</text></svg>',
-  },
-  {
-    title: 'ÖBB Fahrkarte',
-    merchant: 'ÖBB-Personenverkehr',
-    amount: 19.90,
-    currency: 'EUR',
-    categoryHint: 'Transport',
-    date: new Date().toISOString().slice(0, 10),
-    sampleImage: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200" viewBox="0 0 300 200"><rect width="300" height="200" fill="%23f4f4f6"/><text x="150" y="40" font-family="monospace" font-size="14" font-weight="bold" text-anchor="middle" fill="%23111">ÖBB TICKET</text><text x="150" y="75" font-family="monospace" font-size="12" text-anchor="middle" fill="%23555">Wien Hauptbahnhof - Linz</text><text x="150" y="95" font-family="monospace" font-size="11" text-anchor="middle" fill="%23555">Sparschiene 2. Kl</text><line x1="50" y1="130" x2="250" y2="130" stroke="%23ccc" stroke-dasharray="4"/><text x="150" y="160" font-family="monospace" font-size="14" font-weight="bold" text-anchor="middle" fill="%2312b880">TOTAL: 19.90 EUR</text></svg>',
-  },
-  {
-    title: 'Apotheke am Eck',
-    merchant: 'Apotheke Pharma',
-    amount: 14.50,
-    currency: 'EUR',
-    categoryHint: 'Health & Fitness',
-    date: new Date().toISOString().slice(0, 10),
-    sampleImage: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200" viewBox="0 0 300 200"><rect width="300" height="200" fill="%23f4f4f6"/><text x="150" y="40" font-family="monospace" font-size="14" font-weight="bold" text-anchor="middle" fill="%23111">APOTHEKE GESUND</text><text x="150" y="75" font-family="monospace" font-size="12" text-anchor="middle" fill="%23555">Vitamin C & Zink</text><line x1="50" y1="130" x2="250" y2="130" stroke="%23ccc" stroke-dasharray="4"/><text x="150" y="160" font-family="monospace" font-size="14" font-weight="bold" text-anchor="middle" fill="%2312b880">SUMME: 14.50 EUR</text></svg>',
-  },
-];
-
 export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({ open, onClose }) => {
   const { data, upsertTransaction, notify } = useWallet();
-  const { lang } = useT();
-  const isDe = lang === 'de';
+  const lang = data.settings.language === 'de' ? 'de' : 'en';
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const rafRef = useRef<number | null>(null);
 
   const [scanning, setScanning] = useState(false);
-  const [scanStage, setScanStage] = useState('');
-  const [scannedData, setScannedData] = useState<{
-    title: string;
-    amount: number;
-    accountId: string;
-    categoryId?: string;
-    date: string;
-    dataUrl: string;
-    fileName: string;
-  } | null>(null);
+  const [ocrProgress, setOcrProgress] = useState(0);
+  const [scanBadge, setScanBadge] = useState<string>('');
+  const [dragging, setDragging] = useState(false);
+  const [cameraActive, setCameraActive] = useState(false);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [attachment, setAttachment] = useState<TransactionAttachment | null>(null);
+  const [extractedTitle, setExtractedTitle] = useState('');
+  const [extractedAmount, setExtractedAmount] = useState('');
+  const [extractedDate, setExtractedDate] = useState(new Date().toISOString().slice(0, 10));
+  const [extractedNote, setExtractedNote] = useState('');
+  const [accountId, setAccountId] = useState('');
+  const [categoryId, setCategoryId] = useState('');
+  const [rawOcrText, setRawOcrText] = useState('');
 
-  const defaultAccountId = data.accounts[0]?.id ?? '';
+  // Keep default account in sync whenever modal opens or accounts change
+  useEffect(() => {
+    if (open && !accountId && data.accounts.length > 0) {
+      setAccountId(data.accounts[0].id);
+    }
+  }, [open, accountId, data.accounts]);
 
-  const processImageFile = (file: File) => {
-    setScanning(true);
-    setScanStage(isDe ? 'Lade Bild in lokalen Browser-Speicher...' : 'Loading image into local memory...');
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const dataUrl = e.target?.result as string;
-      setTimeout(() => {
-        setScanStage(isDe ? 'Analysiere Text mit lokalem Heuristik-OCR...' : 'Scanning text with local heuristic OCR...');
-        setTimeout(() => {
-          let detectedAmount = 24.50;
-          let detectedTitle = file.name.replace(/\.[^/.]+$/, '') || 'Receipt Scan';
-          const nameLower = file.name.toLowerCase();
-          if (nameLower.includes('rewe') || nameLower.includes('billa') || nameLower.includes('spar')) {
-            detectedAmount = 34.85;
-            detectedTitle = 'Supermarket Receipt';
-          } else if (nameLower.includes('öbb') || nameLower.includes('train')) {
-            detectedAmount = 19.90;
-            detectedTitle = 'ÖBB Ticket';
-          }
-
-          const matchedCat = data.categories.find((c) => {
-            const low = c.name.toLowerCase();
-            return low.includes('food') || low.includes('transport') || low.includes('shop');
-          });
-
-          setScannedData({
-            title: detectedTitle,
-            amount: detectedAmount,
-            accountId: defaultAccountId,
-            categoryId: matchedCat?.id,
-            date: new Date().toISOString().slice(0, 10),
-            dataUrl,
-            fileName: file.name,
-          });
-          setScanning(false);
-        }, 800);
-      }, 600);
-    };
-    reader.readAsDataURL(file);
+  const stopCamera = () => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    setCameraActive(false);
   };
 
-  const handleSelectSample = (sample: SampleReceipt) => {
-    setScanning(true);
-    setScanStage(isDe ? 'Verarbeite Muster-Beleg lokal...' : 'Processing sample receipt locally...');
-    setTimeout(() => {
-      const matchedCat = data.categories.find((c) => c.name.toLowerCase().includes(sample.categoryHint.toLowerCase().slice(0, 4)));
-      setScannedData({
-        title: sample.title,
-        amount: sample.amount,
-        accountId: defaultAccountId,
-        categoryId: matchedCat?.id,
-        date: sample.date,
-        dataUrl: sample.sampleImage,
-        fileName: `${sample.title.toLowerCase().replace(/\s+/g, '-')}.svg`,
-      });
-      setScanning(false);
-    }, 700);
+  useEffect(() => {
+    if (!open) stopCamera();
+    return () => stopCamera();
+  }, [open]);
+
+  const resetForm = () => {
+    stopCamera();
+    setAttachment(null);
+    setExtractedTitle('');
+    setExtractedAmount('');
+    setExtractedDate(new Date().toISOString().slice(0, 10));
+    setExtractedNote('');
+    setCategoryId('');
+    setScanBadge('');
+    setOcrProgress(0);
+    setRawOcrText('');
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (file) {
-      processImageFile(file);
+  const applyParsedResult = (title: string, amount: number | null, date?: string, note?: string, currency?: string) => {
+    setExtractedTitle(title);
+    setExtractedAmount(amount !== null ? amount.toFixed(2) : '');
+    if (date) setExtractedDate(date);
+    if (note) setExtractedNote(note);
+
+    // Match account by currency if available
+    if (currency) {
+      const matchingAcc = data.accounts.find((a) => a.currency.toUpperCase() === currency.toUpperCase());
+      if (matchingAcc) setAccountId(matchingAcc.id);
+    }
+
+    // Use real category rules instead of broken substring matching
+    const matchedRule = matchCategoryRule(title, note, 'EXPENSE', data.categoryRules);
+    if (matchedRule) {
+      setCategoryId(matchedRule.categoryId);
     }
   };
 
-  const handleSaveTransaction = (e: React.FormEvent) => {
+  const processFile = async (file: File) => {
+    setScanning(true);
+    setOcrProgress(0);
+    setScanBadge('');
+    setRawOcrText('');
+
+    try {
+      // Properly compress & validate via readReceiptFile (supports images & PDF up to 4MB)
+      const processed = await readReceiptFile(file);
+      const nextAtt: TransactionAttachment = {
+        id: generateId(),
+        ...processed,
+      };
+      setAttachment(nextAtt);
+
+      if (processed.mimeType === 'application/pdf') {
+        setScanBadge(lang === 'de' ? 'PDF angehängt (Betrag bitte prüfen)' : 'PDF attached (please verify amount)');
+        applyParsedResult(file.name.replace(/\.pdf$/i, ''), null, new Date().toISOString().slice(0, 10), 'PDF-Beleg');
+        return;
+      }
+
+      // Step 1: Fast offline QR detection (EPC-QR GiroCode / Swiss QR-Bill)
+      const qrRaw = await scanQrFromImageDataUrl(processed.dataUrl);
+      if (qrRaw) {
+        const qrParsed = parseQrPaymentText(qrRaw);
+        if (qrParsed) {
+          setScanBadge(
+            qrParsed.source === 'epc-qr'
+              ? 'EPC-QR / GiroCode erkannt'
+              : 'Swiss QR-Rechnung erkannt'
+          );
+          setRawOcrText(qrRaw);
+          applyParsedResult(qrParsed.title, qrParsed.amount, qrParsed.date, qrParsed.note, qrParsed.currency);
+          return;
+        }
+      }
+
+      // Step 2: Real offline Tesseract.js WASM OCR (German + English)
+      const text = await runLocalReceiptOcr(processed.dataUrl, (pct) => setOcrProgress(pct));
+      setRawOcrText(text);
+      const ocrParsed = parseOcrReceiptText(text, file.name);
+      setScanBadge(
+        ocrParsed.amount !== null
+          ? lang === 'de'
+            ? 'Offline-OCR abgeschlossen'
+            : 'Offline OCR completed'
+          : lang === 'de'
+          ? 'OCR fertig — Betrag bitte manuell prüfen'
+          : 'OCR done — please verify amount'
+      );
+      applyParsedResult(ocrParsed.title, ocrParsed.amount, ocrParsed.date, ocrParsed.note, ocrParsed.currency);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Receipt processing failed', 'error');
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) void processFile(file);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
-    if (!scannedData) return;
-    if (!scannedData.accountId) {
-      notify(isDe ? 'Bitte wähle ein Konto aus' : 'Please select an account', 'error');
+    setDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) void processFile(file);
+  };
+
+  const startLiveQrCamera = async () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      notify(lang === 'de' ? 'Kamera wird in diesem Browser nicht unterstützt' : 'Camera is not supported in this browser', 'error');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' },
+      });
+      streamRef.current = stream;
+      setCameraActive(true);
+      setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          void videoRef.current.play();
+          scanVideoFrame();
+        }
+      }, 60);
+    } catch {
+      notify(lang === 'de' ? 'Kamera-Zugriff verweigert' : 'Camera permission denied', 'error');
+    }
+  };
+
+  const scanVideoFrame = () => {
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!video || !canvas || !streamRef.current) return;
+
+    if (video.readyState === video.HAVE_ENOUGH_DATA && video.videoWidth > 0) {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const code = jsQR(imgData.data, imgData.width, imgData.height);
+        if (code?.data) {
+          const parsed = parseQrPaymentText(code.data);
+          if (parsed) {
+            stopCamera();
+            setScanBadge(
+              parsed.source === 'epc-qr' ? 'GiroCode (EPC-QR) live gescannt' : 'Swiss QR-Rechnung live gescannt'
+            );
+            setRawOcrText(code.data);
+            applyParsedResult(parsed.title, parsed.amount, parsed.date, parsed.note, parsed.currency);
+            notify(lang === 'de' ? 'QR-Rechnung erfolgreich gelesen!' : 'QR invoice scanned!', 'success');
+            return;
+          }
+        }
+      }
+    }
+    rafRef.current = requestAnimationFrame(scanVideoFrame);
+  };
+
+  const captureCameraPhotoForOcr = () => {
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!video || !canvas) return;
+    canvas.width = video.videoWidth || 1280;
+    canvas.height = video.videoHeight || 720;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      stopCamera();
+      const file = new File([blob], `receipt-${Date.now()}.jpg`, { type: 'image/jpeg' });
+      void processFile(file);
+    }, 'image/jpeg', 0.85);
+  };
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = parseFloat(extractedAmount.replace(',', '.'));
+    if (!Number.isFinite(num) || num <= 0) {
+      notify(lang === 'de' ? 'Bitte einen gültigen Betrag eingeben' : 'Enter a valid amount', 'error');
+      return;
+    }
+    const targetAccountId = accountId || data.accounts[0]?.id;
+    if (!targetAccountId) {
+      notify(lang === 'de' ? 'Bitte zuerst ein Konto anlegen' : 'Create an account first', 'error');
       return;
     }
 
     upsertTransaction({
       type: 'EXPENSE',
-      accountId: scannedData.accountId,
-      amount: scannedData.amount,
-      title: scannedData.title,
-      categoryId: scannedData.categoryId,
-      dateTime: new Date(`${scannedData.date}T12:00:00`).toISOString(),
-      attachments: [
-        {
-          id: `att-${Date.now()}`,
-          name: scannedData.fileName,
-          mimeType: 'image/png',
-          size: 45000,
-          dataUrl: scannedData.dataUrl,
-        },
-      ],
+      accountId: targetAccountId,
+      amount: num,
+      categoryId: categoryId || undefined,
+      title: extractedTitle.trim() || 'Beleg',
+      description: extractedNote.trim() || (lang === 'de' ? 'Gescannt mit Offline-Scanner' : 'Scanned with offline scanner'),
+      dateTime: new Date(`${extractedDate}T12:00:00`).toISOString(),
+      attachments: attachment ? [attachment] : undefined,
     });
 
-    notify(isDe ? 'Beleg erfolgreich gescannt & als Buchung gespeichert!' : 'Receipt successfully scanned & saved as transaction!', 'success');
-    setScannedData(null);
+    resetForm();
     onClose();
   };
+
+  const hasResult = Boolean(attachment || extractedTitle || extractedAmount || scanBadge);
 
   return (
     <Modal
       open={open}
       onClose={() => {
-        setScannedData(null);
-        setScanning(false);
+        stopCamera();
         onClose();
       }}
-      title={isDe ? 'Lokaler OCR-Belegscanner (Privat & FOSS)' : 'Local OCR Receipt Scanner (Private & FOSS)'}
-      maxWidth="max-w-xl"
+      title={lang === 'de' ? 'Beleg-OCR & QR-Rechnung (100 % offline)' : 'Offline Receipt OCR & QR Scanner'}
+      maxWidth="max-w-lg"
     >
-      <div className="space-y-5">
-        <div className="p-3.5 rounded-xl bg-[#5C3DF5]/10 border border-[#5C3DF5]/20 flex items-start gap-3">
-          <Sparkles className="w-5 h-5 text-[#5C3DF5] shrink-0 mt-0.5" />
-          <div className="text-xs space-y-1">
-            <p className="font-bold text-[#09090A] dark:text-[#FAFAFC]">
-              {isDe ? '100% Client-Side OCR & Bilderkennung' : '100% Client-Side OCR & Image Parsing'}
-            </p>
-            <p className="text-[#74747A]">
-              {isDe
-                ? 'Scanne Kassenbons, Rechnungen oder Fahrkarten direkt im Browser. Deine Belege werden niemals an externe Server gesendet.'
-                : 'Scan receipts, bills, or tickets directly in your browser. Your receipt images never leave your device.'}
-            </p>
-          </div>
-        </div>
-
-        {scanning ? (
-          <div className="py-12 text-center space-y-3">
-            <RefreshCw className="w-8 h-8 animate-spin text-[#5C3DF5] mx-auto" />
-            <p className="text-sm font-semibold text-[#09090A] dark:text-[#FAFAFC]">{scanStage}</p>
-          </div>
-        ) : scannedData ? (
-          <form onSubmit={handleSaveTransaction} className="space-y-4">
-            <div className="flex items-center gap-4 p-3 rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-[#FAFAFC] dark:bg-[#09090A]">
-              <img
-                src={scannedData.dataUrl}
-                alt="Receipt preview"
-                className="w-20 h-20 object-cover rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-white"
-              />
-              <div className="flex-1 min-w-0 text-xs space-y-1">
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#12B880]/15 text-[#12B880] font-bold">
-                  <Check className="w-3 h-3" /> {isDe ? 'Text erfolgreich erkannt' : 'Text successfully extracted'}
-                </span>
-                <p className="font-bold text-sm text-[#09090A] dark:text-[#FAFAFC] truncate">{scannedData.title}</p>
-                <p className="text-[#74747A] truncate">File: {scannedData.fileName}</p>
+      <div className="space-y-4">
+        {cameraActive ? (
+          <div className="space-y-3">
+            <div className="relative rounded-xl overflow-hidden bg-black border border-[#2A2A2E]">
+              <video ref={videoRef} playsInline muted className="w-full max-h-64 object-cover" />
+              <canvas ref={canvasRef} className="hidden" />
+              <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                <div className="w-48 h-48 border-2 border-[#12B880] rounded-xl shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]" />
               </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-[#74747A] mb-1">{isDe ? 'Beschreibung / Händler' : 'Title / Merchant'}</label>
-                <input
-                  type="text"
-                  required
-                  value={scannedData.title}
-                  onChange={(e) => setScannedData({ ...scannedData, title: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-white dark:bg-[#09090A] text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#74747A] mb-1">{isDe ? 'Betrag' : 'Amount'}</label>
-                <input
-                  type="number"
-                  step="any"
-                  required
-                  value={scannedData.amount}
-                  onChange={(e) => setScannedData({ ...scannedData, amount: parseFloat(e.target.value) || 0 })}
-                  className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-white dark:bg-[#09090A] text-sm font-mono tabular-nums font-bold"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-[#74747A] mb-1">{isDe ? 'Konto' : 'Account'}</label>
-                <select
-                  value={scannedData.accountId}
-                  onChange={(e) => setScannedData({ ...scannedData, accountId: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-white dark:bg-[#09090A] text-xs"
-                >
-                  {data.accounts.map((acc) => (
-                    <option key={acc.id} value={acc.id}>
-                      {acc.name} ({acc.currency})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#74747A] mb-1">{isDe ? 'Kategorie' : 'Category'}</label>
-                <select
-                  value={scannedData.categoryId ?? ''}
-                  onChange={(e) => setScannedData({ ...scannedData, categoryId: e.target.value || undefined })}
-                  className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-white dark:bg-[#09090A] text-xs"
-                >
-                  <option value="">{isDe ? '— Keine Kategorie —' : '— Uncategorized —'}</option>
-                  {data.categories.map((cat) => (
-                    <option key={cat.id} value={cat.id}>
-                      {cat.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#74747A] mb-1">{isDe ? 'Datum' : 'Date'}</label>
-                <input
-                  type="date"
-                  value={scannedData.date}
-                  onChange={(e) => setScannedData({ ...scannedData, date: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-white dark:bg-[#09090A] text-xs"
-                />
-              </div>
-            </div>
-
-            <div className="pt-2 flex items-center justify-between border-t border-[#EBEBF0] dark:border-[#242428]">
               <button
                 type="button"
-                onClick={() => setScannedData(null)}
-                className="px-3 py-2 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] text-[#74747A] hover:text-[#09090A] dark:hover:text-[#FAFAFC]"
+                onClick={stopCamera}
+                aria-label="Close camera"
+                className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/60 text-white hover:bg-black/80"
               >
-                {isDe ? 'Anderen Beleg wählen' : 'Choose Another'}
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2.5 rounded-lg text-xs font-bold bg-[#5C3DF5] text-white hover:bg-[#4D33CC] flex items-center gap-2"
-              >
-                <Check className="w-4 h-4" />
-                {isDe ? 'Buchung mit Beleg speichern' : 'Save Transaction with Receipt'}
+                <X className="w-4 h-4" />
               </button>
             </div>
-          </form>
-        ) : (
-          <div className="space-y-4">
+            <p className="text-xs text-[#74747A] text-center">
+              {lang === 'de'
+                ? 'GiroCode (DE/AT) oder Schweizer QR-Rechnung wird automatisch erkannt — oder Foto für Kassenbon-OCR aufnehmen.'
+                : 'Auto-detects GiroCode (EPC-QR) & Swiss QR-Bill — or snap a photo for receipt OCR.'}
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={captureCameraPhotoForOcr}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC]"
+              >
+                <Camera className="w-4 h-4" />
+                {lang === 'de' ? 'Kassenbon fotografieren (OCR)' : 'Capture Receipt Photo (OCR)'}
+              </button>
+              <button
+                type="button"
+                onClick={stopCamera}
+                className="px-3 py-2 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E]"
+              >
+                {lang === 'de' ? 'Abbrechen' : 'Cancel'}
+              </button>
+            </div>
+          </div>
+        ) : !hasResult && !scanning ? (
+          <div className="space-y-3">
             <div
               onClick={() => fileInputRef.current?.click()}
-              className="border-2 border-dashed border-[#5C3DF5]/30 rounded-xl p-8 text-center bg-[#5C3DF5]/5 hover:bg-[#5C3DF5]/10 transition-colors cursor-pointer space-y-2"
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={handleDrop}
+              className={`border-2 border-dashed rounded-xl p-7 text-center cursor-pointer transition-colors ${
+                dragging
+                  ? 'border-[#5C3DF5] bg-[#5C3DF5]/10'
+                  : 'border-[#5C3DF5]/40 bg-[#5C3DF5]/5 hover:bg-[#5C3DF5]/10'
+              }`}
             >
-              <Upload className="w-8 h-8 text-[#5C3DF5] mx-auto" />
-              <p className="text-xs font-bold text-[#09090A] dark:text-[#FAFAFC]">
-                {isDe ? 'Klicke hier oder ziehe ein Belegbild herein' : 'Click here or drag & drop receipt image'}
+              <div className="mx-auto w-12 h-12 rounded-full bg-[#5C3DF5]/15 text-[#5C3DF5] flex items-center justify-center mb-3">
+                <Upload className="w-6 h-6" />
+              </div>
+              <p className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">
+                {lang === 'de' ? 'Kassenbon, QR-Rechnung oder PDF hochladen' : 'Upload Receipt, QR-Bill, or PDF'}
               </p>
-              <p className="text-[11px] text-[#74747A]">
-                Supports PNG, JPEG, WEBP or PDF receipt photos
+              <p className="mt-1 text-xs text-[#74747A]">
+                {lang === 'de'
+                  ? 'Klicke oder ziehe ein Foto/PDF hierher. Echte Texterkennung (Tesseract WASM) + GiroCode/Swiss-QR laufen 100 % lokal.'
+                  : 'Click or drag & drop an image/PDF. Real Tesseract WASM OCR + GiroCode/Swiss-QR run 100% locally.'}
               </p>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
-                onChange={handleFileUpload}
+                accept="image/*,application/pdf"
+                onChange={handleFileChange}
                 className="hidden"
               />
             </div>
 
-            <div>
-              <p className="text-xs font-semibold text-[#74747A] mb-2.5">
-                {isDe ? 'Oder Test-Musterbeleg wählen (DACH Region):' : 'Or select sample receipt (DACH Region):'}
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                {SAMPLE_RECEIPTS.map((sample) => (
-                  <button
-                    key={sample.title}
-                    type="button"
-                    onClick={() => handleSelectSample(sample)}
-                    className="p-3 rounded-lg border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] hover:border-[#5C3DF5] text-left transition-all space-y-1.5 group"
-                  >
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-[#09090A] dark:text-[#FAFAFC] group-hover:text-[#5C3DF5] truncate">
-                        {sample.title}
-                      </span>
-                      <span className="font-mono font-bold text-[#12B880] shrink-0 ml-1">
-                        {sample.amount} {sample.currency}
+            <button
+              type="button"
+              onClick={startLiveQrCamera}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-xs font-semibold text-[#09090A] dark:text-[#FAFAFC] hover:border-[#5C3DF5]/50 transition-colors"
+            >
+              <QrCode className="w-4 h-4 text-[#5C3DF5]" />
+              {lang === 'de' ? 'Live-Kamera für GiroCode / Swiss-QR & Kassenbon öffnen' : 'Open Live Camera for GiroCode / Swiss-QR & Receipt'}
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={handleSave} className="space-y-4">
+            {/* Preview & OCR Progress */}
+            <div className="flex items-start gap-3 p-3 rounded-xl bg-[#FAFAFC] dark:bg-[#09090A] border border-[#EBEBF0] dark:border-[#2A2A2E]">
+              {attachment ? (
+                attachment.mimeType.startsWith('image/') ? (
+                  <img
+                    src={attachment.dataUrl}
+                    alt="Receipt preview"
+                    className="w-16 h-20 object-cover rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] shrink-0"
+                  />
+                ) : (
+                  <div className="w-16 h-20 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#5C3DF5]/10 text-[#5C3DF5] flex items-center justify-center shrink-0">
+                    <FileText className="w-7 h-7" />
+                  </div>
+                )
+              ) : (
+                <div className="w-14 h-14 rounded-lg bg-[#12B880]/15 text-[#12B880] flex items-center justify-center shrink-0">
+                  <QrCode className="w-6 h-6" />
+                </div>
+              )}
+
+              <div className="flex-1 min-w-0">
+                {scanning ? (
+                  <div className="space-y-2 py-1">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-[#5C3DF5]">
+                      <Sparkles className="w-4 h-4 animate-pulse shrink-0" />
+                      <span>
+                        {lang === 'de'
+                          ? `Lokale OCR-Erkennung läuft… ${ocrProgress}%`
+                          : `Running local WASM OCR… ${ocrProgress}%`}
                       </span>
                     </div>
-                    <p className="text-[10px] text-[#74747A] truncate">{sample.merchant}</p>
-                  </button>
-                ))}
+                    <div className="h-1.5 w-full rounded-full bg-[#EBEBF0] dark:bg-[#232327] overflow-hidden">
+                      <div
+                        className="h-full bg-[#5C3DF5] transition-all duration-200"
+                        style={{ width: `${Math.max(8, ocrProgress)}%` }}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#12B880]/15 text-[#12B880] text-[11px] font-bold">
+                      <Check className="w-3 h-3" />
+                      {scanBadge || (lang === 'de' ? 'Bereit zur Buchung' : 'Ready to save')}
+                    </div>
+                    {attachment && (
+                      <p className="mt-1 text-[11px] text-[#74747A] truncate">
+                        {attachment.name} ({Math.round(attachment.size / 1024)} KB)
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      onClick={resetForm}
+                      className="mt-1 text-[11px] font-semibold text-[#5C3DF5] hover:underline"
+                    >
+                      {lang === 'de' ? 'Anderen Beleg / QR scannen' : 'Scan another receipt / QR'}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
-          </div>
+
+            {!scanning && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#74747A] mb-1">
+                      {lang === 'de' ? 'Händler / Empfänger' : 'Merchant / Payee'}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={extractedTitle}
+                      onChange={(e) => setExtractedTitle(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#74747A] mb-1">
+                      {lang === 'de' ? 'Betrag' : 'Amount'} ({data.accounts.find((a) => a.id === accountId)?.currency ?? data.settings.currency})
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      required
+                      value={extractedAmount}
+                      onChange={(e) => setExtractedAmount(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm font-mono font-bold"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#74747A] mb-1">
+                      {lang === 'de' ? 'Datum' : 'Date'}
+                    </label>
+                    <input
+                      type="date"
+                      value={extractedDate}
+                      onChange={(e) => setExtractedDate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#74747A] mb-1">
+                      {lang === 'de' ? 'Konto' : 'Account'}
+                    </label>
+                    <select
+                      value={accountId}
+                      onChange={(e) => setAccountId(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-xs"
+                    >
+                      {data.accounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({a.currency})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#74747A] mb-1">
+                      {lang === 'de' ? 'Kategorie' : 'Category'}
+                    </label>
+                    <select
+                      value={categoryId}
+                      onChange={(e) => setCategoryId(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-xs"
+                    >
+                      <option value="">{lang === 'de' ? 'Keine' : 'None'}</option>
+                      {data.categories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#74747A] mb-1">
+                    {lang === 'de' ? 'Notiz / Referenz (optional)' : 'Note / Reference (optional)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={extractedNote}
+                    onChange={(e) => setExtractedNote(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-xs"
+                  />
+                </div>
+
+                {rawOcrText && (
+                  <details className="text-xs text-[#74747A]">
+                    <summary className="cursor-pointer font-medium hover:text-[#09090A] dark:hover:text-[#FAFAFC]">
+                      {lang === 'de' ? 'Erkannten Rohtext anzeigen' : 'View extracted raw text'}
+                    </summary>
+                    <pre className="mt-1.5 p-2.5 rounded-lg bg-[#FAFAFC] dark:bg-[#09090A] border border-[#EBEBF0] dark:border-[#2A2A2E] max-h-28 overflow-auto font-mono text-[10px] whitespace-pre-wrap">
+                      {rawOcrText}
+                    </pre>
+                  </details>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-[#EBEBF0] dark:border-[#242428]">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-4 py-2 rounded-lg text-xs font-semibold text-[#74747A]"
+                  >
+                    {lang === 'de' ? 'Abbrechen' : 'Cancel'}
+                  </button>
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-[#12B880] text-white hover:bg-[#0E9668]"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    {lang === 'de' ? 'Beleg & Buchung speichern' : 'Save Receipt & Transaction'}
+                  </button>
+                </div>
+              </>
+            )}
+          </form>
         )}
       </div>
     </Modal>

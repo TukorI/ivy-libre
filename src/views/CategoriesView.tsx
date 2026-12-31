@@ -1,8 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Pencil, Trash2, Search, Play } from 'lucide-react';
 import { ICON_CHOICES, IVY_PALETTE, type Category, type CategoryRule } from '../types';
 import { useWallet } from '../store/useWalletStore';
-import { convertAmount } from '../utils/math';
+import { convertAmount, getTransactionCategoryParts } from '../utils/math';
 import { formatMoney } from '../utils/format';
 import { Modal } from '../components/Modal';
 import { IvyIcon } from '../components/IvyIcon';
@@ -35,18 +35,30 @@ export const CategoriesView: React.FC = () => {
   const [ruleCategoryId, setRuleCategoryId] = useState(data.categories[0]?.id ?? '');
   const [ruleTxType, setRuleTxType] = useState<'ALL' | 'EXPENSE' | 'INCOME'>('EXPENSE');
 
+  useEffect(() => {
+    if (!ruleCategoryId && data.categories.length > 0) {
+      setRuleCategoryId(data.categories[0].id);
+    } else if (ruleCategoryId && !data.categories.some((c) => c.id === ruleCategoryId)) {
+      setRuleCategoryId(data.categories[0]?.id ?? '');
+    }
+  }, [data.categories, ruleCategoryId]);
+
   const categoryTotals = useMemo(() => {
     const accMap = new Map(data.accounts.map((a) => [a.id, a]));
     const map = new Map<string, { income: number; expense: number; count: number }>();
     for (const t of periodTransactions) {
-      if (!t.categoryId || t.type === 'TRANSFER') continue;
+      if (t.type === 'TRANSFER') continue;
       const acc = accMap.get(t.accountId);
-      const val = convertAmount(t.amount, acc?.currency ?? data.settings.currency, data.settings.currency, data.exchangeRates);
-      const curr = map.get(t.categoryId) ?? { income: 0, expense: 0, count: 0 };
-      if (t.type === 'INCOME') curr.income += val;
-      else curr.expense += val;
-      curr.count += 1;
-      map.set(t.categoryId, curr);
+      const curCode = acc?.currency ?? data.settings.currency;
+      for (const part of getTransactionCategoryParts(t)) {
+        if (!part.categoryId) continue;
+        const val = convertAmount(part.amount, curCode, data.settings.currency, data.exchangeRates);
+        const curr = map.get(part.categoryId) ?? { income: 0, expense: 0, count: 0 };
+        if (t.type === 'INCOME') curr.income += val;
+        else curr.expense += val;
+        curr.count += 1;
+        map.set(part.categoryId, curr);
+      }
     }
     return map;
   }, [periodTransactions, data.accounts, data.settings.currency, data.exchangeRates]);
@@ -60,7 +72,10 @@ export const CategoriesView: React.FC = () => {
   }, [data.categories, data.features.sortCategoriesAscending, search]);
 
   const uncategorizedCount = useMemo(
-    () => data.transactions.filter((t) => !t.categoryId && t.type !== 'TRANSFER').length,
+    () =>
+      data.transactions.filter(
+        (t) => !t.categoryId && (!t.splits || t.splits.length === 0) && t.type !== 'TRANSFER'
+      ).length,
     [data.transactions]
   );
 

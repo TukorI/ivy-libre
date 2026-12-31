@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Check, FastForward, Pencil, Plus, Repeat, Trash2, TrendingUp } from 'lucide-react';
 import type { IntervalType, PlannedPaymentRule, TransactionType } from '../types';
 import { useWallet } from '../store/useWalletStore';
@@ -20,6 +20,14 @@ export const PlannedPaymentsView: React.FC = () => {
   const [intervalN, setIntervalN] = useState('1');
   const [intervalType, setIntervalType] = useState<IntervalType>('MONTH');
   const [startDate, setStartDate] = useState(new Date().toISOString().slice(0, 10));
+
+  useEffect(() => {
+    if (!accountId && data.accounts.length > 0) {
+      setAccountId(data.accounts[0].id);
+    } else if (accountId && !data.accounts.some((a) => a.id === accountId)) {
+      setAccountId(data.accounts[0]?.id ?? '');
+    }
+  }, [data.accounts, accountId]);
 
   const subscriptions = useMemo(
     () =>

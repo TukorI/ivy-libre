@@ -251,7 +251,7 @@ export const SavingGoalsView: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#74747A] mb-1.5">
-                Target Amount ({data.settings.currency})
+                Target Amount ({(accountId ? data.accounts.find((a) => a.id === accountId)?.currency : undefined) ?? data.settings.currency})
               </label>
               <input
                 type="number"
@@ -266,7 +266,7 @@ export const SavingGoalsView: React.FC = () => {
             </div>
             <div>
               <label className="block text-xs font-medium text-[#74747A] mb-1.5">
-                Allocated So Far ({data.settings.currency})
+                Allocated So Far ({(accountId ? data.accounts.find((a) => a.id === accountId)?.currency : undefined) ?? data.settings.currency})
               </label>
               <input
                 type="number"
@@ -299,7 +299,7 @@ export const SavingGoalsView: React.FC = () => {
               >
                 <option value="">All accounts</option>
                 {data.accounts.map((a) => (
-                  <option key={a.id} value={a.id}>{a.name}</option>
+                  <option key={a.id} value={a.id}>{a.name} ({a.currency})</option>
                 ))}
               </select>
             </div>
@@ -376,41 +376,47 @@ export const SavingGoalsView: React.FC = () => {
         title={adjustGoal ? `Adjust "${adjustGoal.name}"` : 'Adjust Goal'}
         maxWidth="max-w-sm"
       >
-        {adjustGoal && (
-          <div className="space-y-4">
-            <p className="text-xs text-[#74747A]">
-              Current saved: <strong className="font-mono text-[#09090A] dark:text-[#FAFAFC]">{fmt(adjustGoal.savedAmount)}</strong>
-            </p>
-            <input
-              type="number"
-              min="0.01"
-              step="0.01"
-              autoFocus
-              value={adjustDelta}
-              onChange={(e) => setAdjustDelta(e.target.value)}
-              placeholder="Amount (e.g. 250)"
-              className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm font-mono tabular-nums"
-            />
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => handleAdjustSubmit(-1)}
-                className="inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] text-[#F53D3D] hover:bg-[#F53D3D]/10"
-              >
-                <Minus className="w-3.5 h-3.5" />
-                Withdraw
-              </button>
-              <button
-                type="button"
-                onClick={() => handleAdjustSubmit(1)}
-                className="inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold bg-[#12B880] text-white hover:bg-[#0C7A56]"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Deposit
-              </button>
+        {adjustGoal && (() => {
+          const adjustAcc = adjustGoal.accountId ? data.accounts.find((a) => a.id === adjustGoal.accountId) : undefined;
+          return (
+            <div className="space-y-4">
+              <p className="text-xs text-[#74747A]">
+                Current saved:{' '}
+                <strong className="font-mono text-[#09090A] dark:text-[#FAFAFC]">
+                  {fmt(adjustGoal.savedAmount, adjustAcc?.currency)}
+                </strong>
+              </p>
+              <input
+                type="number"
+                min="0.01"
+                step="0.01"
+                autoFocus
+                value={adjustDelta}
+                onChange={(e) => setAdjustDelta(e.target.value)}
+                placeholder="Amount (e.g. 250)"
+                className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm font-mono tabular-nums"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleAdjustSubmit(-1)}
+                  className="inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] text-[#F53D3D] hover:bg-[#F53D3D]/10"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                  Withdraw
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAdjustSubmit(1)}
+                  className="inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold bg-[#12B880] text-white hover:bg-[#0C7A56]"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Deposit
+                </button>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </Modal>
     </div>
   );

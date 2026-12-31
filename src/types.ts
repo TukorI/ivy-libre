@@ -37,6 +37,14 @@ export interface TransactionAttachment {
   dataUrl: string;
 }
 
+export interface SharedExpenseSplit {
+  partnerName: string;
+  partnerSharePct: number; // e.g., 50 means partner owes 50%
+  partnerAmount: number;
+  loanId?: string;
+  loanRecordId?: string;
+}
+
 export interface Transaction {
   id: string;
   type: TransactionType;
@@ -48,6 +56,7 @@ export interface Transaction {
   splits?: SplitPart[];
   tags?: string[];
   attachments?: TransactionAttachment[];
+  sharedSplit?: SharedExpenseSplit;
   title?: string;
   description?: string;
   dateTime: string; // ISO string
@@ -65,6 +74,8 @@ export interface Budget {
   categoryIds: string[]; // empty = total budget
   accountIds: string[]; // empty = all accounts
   orderId: number;
+  rolloverEnabled?: boolean;
+  warnThresholdPct?: number; // default 80
 }
 
 export interface SavingGoal {
@@ -162,7 +173,12 @@ export interface AppSettings {
   language?: 'en' | 'de';
   pinHash?: string;
   pinSalt?: string;
+  pinAlgorithm?: 'pbkdf2-sha256' | 'sha256';
+  webauthnCredentialId?: string;
+  webauthnLabel?: string;
   autoLockOnBlur?: boolean;
+  autoLockMinutes?: number;
+  localEncryptionEnabled?: boolean;
   supportUrl?: string;
   onboardingDismissed?: boolean;
   webdav?: WebDavConfig;
