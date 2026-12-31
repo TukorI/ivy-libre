@@ -24,13 +24,20 @@ export const TransactionList: React.FC<TransactionListProps> = ({
   selectable = false,
   selectedIds,
   onToggleSelect,
-  emptyTitle = 'No transactions found',
-  emptySubtitle = 'Add your first income, expense, or transfer to see it here.',
+  emptyTitle,
+  emptySubtitle,
   emptyAction,
   showQuickRuleButton = false,
 }) => {
   const { data, upsertCategoryRule, notify } = useWallet();
   const lang = data.settings.language === 'de' ? 'de' : 'en';
+  const isDe = lang === 'de';
+  const resolvedEmptyTitle = emptyTitle ?? (isDe ? 'Keine Buchungen gefunden' : 'No transactions found');
+  const resolvedEmptySubtitle =
+    emptySubtitle ??
+    (isDe
+      ? 'Füge deine erste Einnahme, Ausgabe oder Umbuchung hinzu.'
+      : 'Add your first income, expense, or transfer to see it here.');
   const accMap = useMemo(() => new Map(data.accounts.map((a) => [a.id, a])), [data.accounts]);
   const catMap = useMemo(() => new Map(data.categories.map((c) => [c.id, c])), [data.categories]);
 
@@ -72,8 +79,8 @@ export const TransactionList: React.FC<TransactionListProps> = ({
   if (transactions.length === 0) {
     return (
       <div className="py-12 px-4 text-center rounded-xl border border-dashed border-[#CBCBD6] dark:border-[#303033]">
-        <p className="text-sm font-semibold text-[#09090A] dark:text-[#FAFAFC]">{emptyTitle}</p>
-        <p className="mt-1 text-xs text-[#74747A]">{emptySubtitle}</p>
+        <p className="text-sm font-semibold text-[#09090A] dark:text-[#FAFAFC]">{resolvedEmptyTitle}</p>
+        <p className="mt-1 text-xs text-[#74747A]">{resolvedEmptySubtitle}</p>
         {emptyAction && <div className="mt-4">{emptyAction}</div>}
       </div>
     );
@@ -82,7 +89,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
   return (
     <div className="space-y-5">
       {groups.map((group) => {
-        const header = formatDateGroupHeader(group.iso);
+        const header = formatDateGroupHeader(group.iso, lang);
         return (
           <div key={group.key}>
             <div className="flex items-baseline justify-between pb-2 mb-1 border-b border-[#EBEBF0] dark:border-[#242428]">
@@ -113,8 +120,8 @@ export const TransactionList: React.FC<TransactionListProps> = ({
                 const displayTitle =
                   t.title ||
                   (t.type === 'TRANSFER'
-                    ? `${acc?.name ?? 'Account'} → ${toAcc?.name ?? 'Account'}`
-                    : cat?.name || (t.type === 'INCOME' ? 'Income' : 'Expense'));
+                    ? `${acc?.name ?? (isDe ? 'Konto' : 'Account')} → ${toAcc?.name ?? (isDe ? 'Konto' : 'Account')}`
+                    : cat?.name || (t.type === 'INCOME' ? (isDe ? 'Einnahme' : 'Income') : isDe ? 'Ausgabe' : 'Expense'));
 
                 const color =
                   t.type === 'TRANSFER' ? '#5C3DF5' : cat?.color ?? (t.type === 'INCOME' ? '#12B880' : '#F53D3D');
@@ -174,7 +181,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
                             {t.attachments && t.attachments.length > 0 && (
                               <span
                                 className="inline-flex items-center gap-0.5 text-[10px] font-mono text-[#74747A] shrink-0"
-                                title={`${t.attachments.length} attachment(s)`}
+                                title={isDe ? `${t.attachments.length} Anhang/Anhänge` : `${t.attachments.length} attachment(s)`}
                               >
                                 <Paperclip className="w-3 h-3" />
                                 {t.attachments.length}
@@ -190,7 +197,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
                                   : undefined
                               }
                             >
-                              {acc?.name ?? 'Account'}
+                              {acc?.name ?? (isDe ? 'Konto' : 'Account')}
                             </span>
                             {t.type === 'TRANSFER' && toAcc && (
                               <>

@@ -92,6 +92,7 @@ export function detectSubscriptions(params: {
   accounts: Account[];
   baseCurrency: string;
   exchangeRates: ExchangeRate[];
+  lang?: 'de' | 'en';
 }): {
   items: DetectedSubscription[];
   monthlyTotal: number;
@@ -99,6 +100,14 @@ export function detectSubscriptions(params: {
   priceHikeCount: number;
 } {
   const { transactions, plannedRules, accounts, baseCurrency, exchangeRates } = params;
+  const activeLang: 'de' | 'en' =
+    params.lang ?? (typeof document !== 'undefined' && document.documentElement.lang.toLowerCase().startsWith('de') ? 'de' : 'en');
+  const formatCadence = (c: IntervalType) => {
+    if (activeLang === 'de') {
+      return c === 'DAY' ? 'Täglich' : c === 'WEEK' ? 'Wöchentlich' : c === 'YEAR' ? 'Jährlich' : 'Monatlich';
+    }
+    return c === 'DAY' ? 'Daily' : c === 'WEEK' ? 'Weekly' : c === 'YEAR' ? 'Yearly' : 'Monthly';
+  };
   const accMap = new Map(accounts.map((a) => [a.id, a]));
   const plannedTitles = new Set(
     plannedRules.map((r) => (r.title ?? '').trim().toLowerCase()).filter(Boolean)
@@ -172,7 +181,7 @@ export function detectSubscriptions(params: {
       key,
       title: latest.title ?? key,
       cadence,
-      cadenceLabel: cadence === 'WEEK' ? 'Weekly' : cadence === 'YEAR' ? 'Yearly' : 'Monthly',
+      cadenceLabel: formatCadence(cadence),
       latestAmount: Math.round(latestBase * 100) / 100,
       originalAmount: latest.amount,
       previousAmount: prevBase ? Math.round(prevBase * 100) / 100 : undefined,
@@ -201,14 +210,7 @@ export function detectSubscriptions(params: {
       key,
       title: rule.title || 'Recurring Bill',
       cadence: rule.intervalType,
-      cadenceLabel:
-        rule.intervalType === 'WEEK'
-          ? 'Weekly'
-          : rule.intervalType === 'YEAR'
-          ? 'Yearly'
-          : rule.intervalType === 'DAY'
-          ? 'Daily'
-          : 'Monthly',
+      cadenceLabel: formatCadence(rule.intervalType),
       latestAmount: Math.round(amtBase * 100) / 100,
       originalAmount: rule.amount,
       monthlyEquivalent,

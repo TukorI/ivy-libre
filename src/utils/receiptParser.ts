@@ -217,6 +217,99 @@ export function parseOcrReceiptText(rawText: string, fallbackFilename = ''): Par
   };
 }
 
+const OCR_WARMED_KEY = 'ivy-libre-ocr-warmed-v1';
+
+export interface OcrCacheStatus {
+  qrReady: boolean;
+  ocrModelCached: boolean;
+  cachedAssetsCount: number;
+  lastWarmedAt: string | null;
+}
+
+function markOcrWarmed(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(OCR_WARMED_KEY, new Date().toISOString());
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export async function getOcrCacheStatus(): Promise<OcrCacheStatus> {
+  let cachedAssetsCount = 0;
+  let lastWarmedAt: string | null = null;
+  let hasTrainedDataInCache = false;
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      lastWarmedAt = localStorage.getItem(OCR_WARMED_KEY);
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    if (typeof caches !== 'undefined') {
+      const cacheNames = await caches.keys();
+      for (const name of cacheNames) {
+        if (!name.includes('ocr') && !name.includes('workbox')) continue;
+        const cache = await caches.open(name);
+        const requests = await cache.keys();
+        for (const req of requests) {
+          const u = req.url.toLowerCase();
+          if (u.includes('traineddata') || u.includes('tesseract') || u.includes('deu') || u.includes('eng')) {
+            cachedAssetsCount += 1;
+            if (u.includes('traineddata')) hasTrainedDataInCache = true;
+          }
+        }
+      }
+    }
+  } catch {
+    // Cache Storage unavailable in restricted browser contexts
+  }
+
+  // Fallback check on IndexedDB stores used internally by Tesseract.js
+  if (!hasTrainedDataInCache && typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
+    try {
+      const dbs = await indexedDB.databases();
+      if (dbs.some((db) => (db.name ?? '').toLowerCase().includes('tesseract') || (db.name ?? '').toLowerCase().includes('keyval'))) {
+        // Only treat as confirmed if Tesseract itself was already warmed cleanly
+        if (lastWarmedAt) hasTrainedDataInCache = true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return {
+    qrReady: true, // jsQR is bundled locally in app assets
+    ocrModelCached: hasTrainedDataInCache || Boolean(lastWarmedAt),
+    cachedAssetsCount,
+    lastWarmedAt,
+  };
+}
+
+/**
+ * Download & cache Tesseract.js WASM + German/English traineddata for offline receipt OCR.
+ */
+export async function prewarmLocalReceiptOcr(onProgress?: (pct: number) => void): Promise<boolean> {
+  const { createWorker } = await import('tesseract.js');
+  const worker = await createWorker('deu+eng', 1, {
+    logger: (msg) => {
+      if (typeof msg.progress === 'number') {
+        onProgress?.(Math.round(msg.progress * 100));
+      }
+    },
+  });
+  try {
+    markOcrWarmed();
+    return true;
+  } finally {
+    await worker.terminate();
+  }
+}
+
 /**
  * Run real offline OCR via lazy-loaded Tesseract.js WASM (German + English).
  */
@@ -234,6 +327,7 @@ export async function runLocalReceiptOcr(
   });
   try {
     const { data } = await worker.recognize(imageDataUrl);
+    markOcrWarmed();
     return data.text || '';
   } finally {
     await worker.terminate();

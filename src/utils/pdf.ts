@@ -3,6 +3,7 @@ import type { Transaction, Account, Category, ExchangeRate } from '../types';
 import { formatMoney } from './format';
 import { convertAmount, getTransactionCategoryParts } from './math';
 import { exportTransactionsToCsv, downloadFile } from './csv';
+import { isSafeAttachmentDataUrl } from './pin';
 
 function escapeHtml(raw: string | undefined | null): string {
   const s = raw ?? '';
@@ -142,6 +143,7 @@ export function buildFinancialReportHtml(
 <html lang="${isDe ? 'de' : 'en'}">
 <head>
   <meta charset="UTF-8"/>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';"/>
   <title>Ivy Libre — ${escapeHtml(periodName)}</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #111; margin: 32px; font-size: 13px; }
@@ -310,6 +312,7 @@ export async function exportDachTaxPackageZip(params: {
       const titleSlug = sanitizeFilename(t.title || 'beleg');
       for (let i = 0; i < t.attachments.length; i++) {
         const att = t.attachments[i];
+        if (!isSafeAttachmentDataUrl(att.dataUrl)) continue;
         const bytes = dataUrlToUint8Array(att.dataUrl);
         if (!bytes) continue;
         const ext = att.mimeType === 'application/pdf' ? 'pdf' : att.mimeType.includes('png') ? 'png' : 'jpg';

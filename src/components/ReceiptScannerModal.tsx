@@ -1,14 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Upload, Sparkles, Check, QrCode, FileText, X } from 'lucide-react';
+import { Camera, Upload, Sparkles, Check, QrCode, FileText, X, CheckCircle2, CloudDownload } from 'lucide-react';
 import jsQR from 'jsqr';
 import { Modal } from './Modal';
 import { useWallet } from '../store/useWalletStore';
 import { readReceiptFile } from '../utils/pin';
 import {
+  getOcrCacheStatus,
   parseOcrReceiptText,
   parseQrPaymentText,
+  prewarmLocalReceiptOcr,
   runLocalReceiptOcr,
   scanQrFromImageDataUrl,
+  type OcrCacheStatus,
 } from '../utils/receiptParser';
 import { matchCategoryRule } from '../utils/rules';
 import { generateId } from '../utils/math';
@@ -42,13 +45,47 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({ open, 
   const [accountId, setAccountId] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [rawOcrText, setRawOcrText] = useState('');
+  const [ocrStatus, setOcrStatus] = useState<OcrCacheStatus | null>(null);
+  const [prewarmingOcr, setPrewarmingOcr] = useState(false);
 
-  // Keep default account in sync whenever modal opens or accounts change
+  const refreshOcrStatus = () => {
+    void getOcrCacheStatus().then(setOcrStatus).catch(() => {});
+  };
+
+  // Keep default account and offline OCR status in sync whenever modal opens
   useEffect(() => {
-    if (open && !accountId && data.accounts.length > 0) {
+    if (!open) return;
+    refreshOcrStatus();
+    if (!accountId && data.accounts.length > 0) {
       setAccountId(data.accounts[0].id);
+    } else if (accountId && !data.accounts.some((a) => a.id === accountId)) {
+      setAccountId(data.accounts[0]?.id ?? '');
     }
   }, [open, accountId, data.accounts]);
+
+  const handlePrewarmOcr = async () => {
+    setPrewarmingOcr(true);
+    setOcrProgress(0);
+    try {
+      await prewarmLocalReceiptOcr((pct) => setOcrProgress(pct));
+      refreshOcrStatus();
+      notify(
+        lang === 'de'
+          ? 'Offline-OCR Sprachmodell (DE/EN) wurde erfolgreich geladen & zwischengespeichert'
+          : 'Offline OCR model (DE/EN) cached for offline use',
+        'success'
+      );
+    } catch {
+      notify(
+        lang === 'de'
+          ? 'OCR-Sprachmodell konnte nicht geladen werden (Internetverbindung prüfen)'
+          : 'Could not download OCR model (check internet connection)',
+        'error'
+      );
+    } finally {
+      setPrewarmingOcr(false);
+    }
+  };
 
   const stopCamera = () => {
     if (rafRef.current !== null) {
@@ -137,19 +174,33 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({ open, 
       }
 
       // Step 2: Real offline Tesseract.js WASM OCR (German + English)
-      const text = await runLocalReceiptOcr(processed.dataUrl, (pct) => setOcrProgress(pct));
-      setRawOcrText(text);
-      const ocrParsed = parseOcrReceiptText(text, file.name);
-      setScanBadge(
-        ocrParsed.amount !== null
-          ? lang === 'de'
-            ? 'Offline-OCR abgeschlossen'
-            : 'Offline OCR completed'
-          : lang === 'de'
-          ? 'OCR fertig — Betrag bitte manuell prüfen'
-          : 'OCR done — please verify amount'
-      );
-      applyParsedResult(ocrParsed.title, ocrParsed.amount, ocrParsed.date, ocrParsed.note, ocrParsed.currency);
+      try {
+        const text = await runLocalReceiptOcr(processed.dataUrl, (pct) => setOcrProgress(pct));
+        refreshOcrStatus();
+        setRawOcrText(text);
+        const ocrParsed = parseOcrReceiptText(text, file.name);
+        setScanBadge(
+          ocrParsed.amount !== null
+            ? lang === 'de'
+              ? 'Offline-OCR abgeschlossen'
+              : 'Offline OCR completed'
+            : lang === 'de'
+            ? 'OCR fertig — Betrag bitte manuell prüfen'
+            : 'OCR done — please verify amount'
+        );
+        applyParsedResult(ocrParsed.title, ocrParsed.amount, ocrParsed.date, ocrParsed.note, ocrParsed.currency);
+      } catch {
+        const offlineHint =
+          !navigator.onLine
+            ? lang === 'de'
+              ? 'Offline — Sprachmodell noch nicht gecacht (QR bleibt offline aktiv; Beleg bitte manuell ausfüllen)'
+              : 'Offline — OCR model not yet cached (QR works offline; please fill amount manually)'
+            : lang === 'de'
+            ? 'OCR fehlgeschlagen — Beleg angehängt, Betrag bitte manuell eingeben'
+            : 'OCR failed — receipt attached, please enter details manually';
+        setScanBadge(offlineHint);
+        applyParsedResult(file.name.replace(/\.[a-z0-9]+$/i, ''), null, new Date().toISOString().slice(0, 10));
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Receipt processing failed', 'error');
     } finally {
@@ -254,6 +305,9 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({ open, 
       return;
     }
 
+    const parsedDate = extractedDate ? new Date(`${extractedDate}T12:00:00`) : new Date();
+    const safeDateIso = Number.isNaN(parsedDate.getTime()) ? new Date().toISOString() : parsedDate.toISOString();
+
     upsertTransaction({
       type: 'EXPENSE',
       accountId: targetAccountId,
@@ -261,7 +315,7 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({ open, 
       categoryId: categoryId || undefined,
       title: extractedTitle.trim() || 'Beleg',
       description: extractedNote.trim() || (lang === 'de' ? 'Gescannt mit Offline-Scanner' : 'Scanned with offline scanner'),
-      dateTime: new Date(`${extractedDate}T12:00:00`).toISOString(),
+      dateTime: safeDateIso,
       attachments: attachment ? [attachment] : undefined,
     });
 
@@ -366,6 +420,46 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({ open, 
               <QrCode className="w-4 h-4 text-[#5C3DF5]" />
               {lang === 'de' ? 'Live-Kamera für GiroCode / Swiss-QR & Kassenbon öffnen' : 'Open Live Camera for GiroCode / Swiss-QR & Receipt'}
             </button>
+
+            <div className="p-3 rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-[#FAFAFC] dark:bg-[#09090A] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="space-y-0.5 min-w-0">
+                <p className="flex items-center gap-1.5 font-semibold text-[#12B880]">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  {lang === 'de' ? 'GiroCode / Swiss-QR: Offline bereit' : 'GiroCode / Swiss-QR: Ready offline'}
+                </p>
+                <p className={`flex items-center gap-1.5 font-medium ${ocrStatus?.ocrModelCached ? 'text-[#12B880]' : 'text-[#74747A]'}`}>
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  {prewarmingOcr
+                    ? lang === 'de'
+                      ? `Lade DE+EN OCR-Modell… ${ocrProgress}%`
+                      : `Downloading DE+EN OCR model… ${ocrProgress}%`
+                    : ocrStatus?.ocrModelCached
+                    ? lang === 'de'
+                      ? 'Beleg-Texterkennung (OCR DE+EN): Offline im Cache'
+                      : 'Receipt OCR (DE+EN): Cached for offline use'
+                    : lang === 'de'
+                    ? 'Beleg-OCR (DE+EN): Lädt beim ersten Scan (~10 MB)'
+                    : 'Receipt OCR (DE+EN): Downloads on first scan (~10 MB)'}
+                </p>
+              </div>
+              {!ocrStatus?.ocrModelCached && (
+                <button
+                  type="button"
+                  disabled={prewarmingOcr}
+                  onClick={() => void handlePrewarmOcr()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#5C3DF5]/10 text-[#5C3DF5] font-semibold hover:bg-[#5C3DF5]/20 disabled:opacity-50 shrink-0"
+                >
+                  <CloudDownload className="w-3.5 h-3.5" />
+                  {prewarmingOcr
+                    ? lang === 'de'
+                      ? 'Lädt…'
+                      : 'Loading…'
+                    : lang === 'de'
+                    ? 'Offline vorab laden'
+                    : 'Pre-cache offline'}
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <form onSubmit={handleSave} className="space-y-4">

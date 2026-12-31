@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Plus, Trash2 } from 'lucide-react';
+import { CheckCircle2, Pencil, Plus, Trash2 } from 'lucide-react';
 import { IVY_PALETTE, type Loan, type LoanRecordType, type LoanType } from '../types';
 import { useWallet } from '../store/useWalletStore';
 import { computeLoanTotals, convertAmount } from '../utils/math';
@@ -14,6 +14,7 @@ export const LoansView: React.FC = () => {
 
   const [tab, setTab] = useState<'ALL' | LoanType>('ALL');
   const [loanModalOpen, setLoanModalOpen] = useState(false);
+  const [editingLoan, setEditingLoan] = useState<Loan | null>(null);
   const [selectedLoan, setSelectedLoan] = useState<Loan | null>(null);
 
   // Loan form
@@ -43,14 +44,14 @@ export const LoansView: React.FC = () => {
   const totalLentRemaining = data.loans
     .filter((l) => l.type === 'LEND')
     .reduce((sum, l) => {
-      const rem = computeLoanTotals(l, data.loanRecords).remaining;
+      const rem = computeLoanTotals(l, data.loanRecords, data.accounts, data.settings.currency, data.exchangeRates).remaining;
       const acc = l.accountId ? data.accounts.find((a) => a.id === l.accountId) : undefined;
       return sum + convertAmount(rem, acc?.currency ?? data.settings.currency, data.settings.currency, data.exchangeRates);
     }, 0);
   const totalBorrowRemaining = data.loans
     .filter((l) => l.type === 'BORROW')
     .reduce((sum, l) => {
-      const rem = computeLoanTotals(l, data.loanRecords).remaining;
+      const rem = computeLoanTotals(l, data.loanRecords, data.accounts, data.settings.currency, data.exchangeRates).remaining;
       const acc = l.accountId ? data.accounts.find((a) => a.id === l.accountId) : undefined;
       return sum + convertAmount(rem, acc?.currency ?? data.settings.currency, data.settings.currency, data.exchangeRates);
     }, 0);
@@ -59,22 +60,47 @@ export const LoansView: React.FC = () => {
     formatMoney(val, curr, {
       showDecimals: data.features.showDecimalNumber,
       hideBalance: data.settings.hideBalance,
+      lang,
     });
+
+  const openCreateLoan = () => {
+    setEditingLoan(null);
+    setName('');
+    setAmount('');
+    setType('LEND');
+    setNote('');
+    setAccountId(data.accounts[0]?.id ?? '');
+    setLoanModalOpen(true);
+  };
+
+  const openEditLoan = (loan: Loan) => {
+    setEditingLoan(loan);
+    setName(loan.name);
+    setAmount(String(loan.amount));
+    setType(loan.type);
+    setNote(loan.note ?? '');
+    setAccountId(loan.accountId ?? data.accounts[0]?.id ?? '');
+    setSelectedLoan(null);
+    setLoanModalOpen(true);
+  };
 
   const handleSaveLoan = (e: React.FormEvent) => {
     e.preventDefault();
     const num = parseFloat(amount);
-    if (!name.trim() || !Number.isFinite(num) || num <= 0) return;
+    if (!name.trim() || (!editingLoan && (!Number.isFinite(num) || num <= 0)) || !Number.isFinite(num) || num < 0) return;
     upsertLoan({
+      id: editingLoan?.id,
+      orderNum: editingLoan?.orderNum,
       name: name.trim(),
       amount: num,
       type,
-      color: type === 'LEND' ? '#12B880' : IVY_PALETTE[4].hex,
-      icon: 'wallet',
+      color: editingLoan?.color ?? (type === 'LEND' ? '#12B880' : IVY_PALETTE[4].hex),
+      icon: editingLoan?.icon ?? 'wallet',
       accountId: accountId || undefined,
       note: note.trim() || undefined,
-      dateTime: new Date().toISOString(),
+      dateTime: editingLoan?.dateTime ?? new Date().toISOString(),
     });
+    setEditingLoan(null);
     setName('');
     setAmount('');
     setNote('');
@@ -93,7 +119,7 @@ export const LoansView: React.FC = () => {
         loanRecordType: recType,
         interest: recInterest,
         note: recNote.trim() || undefined,
-        accountId: selectedLoan.accountId ?? data.accounts[0]?.id,
+        accountId: selectedLoan.accountId ?? (createLinkedTrn ? data.accounts[0]?.id : undefined),
         dateTime: new Date().toISOString(),
       },
       createLinkedTrn
@@ -112,7 +138,7 @@ export const LoansView: React.FC = () => {
         loanRecordType: 'DECREASE',
         interest: false,
         note: isDe ? 'Vollständig ausgeglichen' : 'Settled in full',
-        accountId: loan.accountId ?? data.accounts[0]?.id,
+        accountId: loan.accountId ?? (createLinkedTrn ? data.accounts[0]?.id : undefined),
         dateTime: new Date().toISOString(),
       },
       createLinkedTrn
@@ -159,7 +185,7 @@ export const LoansView: React.FC = () => {
           </div>
           <button
             type="button"
-            onClick={() => setLoanModalOpen(true)}
+            onClick={openCreateLoan}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC] whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
@@ -182,7 +208,7 @@ export const LoansView: React.FC = () => {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {visibleLoans.map((loan) => {
-            const totals = computeLoanTotals(loan, data.loanRecords);
+            const totals = computeLoanTotals(loan, data.loanRecords, data.accounts, data.settings.currency, data.exchangeRates);
             const isLend = loan.type === 'LEND';
             const linkedAcc = loan.accountId ? data.accounts.find((a) => a.id === loan.accountId) : undefined;
             const loanCurrency = linkedAcc?.currency ?? data.settings.currency;
@@ -200,7 +226,7 @@ export const LoansView: React.FC = () => {
                       <span className={isLend ? 'text-[#12B880] font-semibold' : 'text-[#F53D3D] font-semibold'}>
                         {isLend ? (isDe ? 'Verliehen' : 'Lent') : isDe ? 'Geliehen' : 'Borrowed'}
                       </span>
-                      {loan.dateTime ? ` · ${formatShortDate(loan.dateTime)}` : ''}
+                      {loan.dateTime ? ` · ${formatShortDate(loan.dateTime, lang)}` : ''}
                       {linkedAcc ? ` · ${linkedAcc.name}` : ''}
                     </p>
                   </div>
@@ -231,8 +257,23 @@ export const LoansView: React.FC = () => {
         </div>
       )}
 
-      {/* Create Loan Modal */}
-      <Modal open={loanModalOpen} onClose={() => setLoanModalOpen(false)} title={isDe ? 'Darlehen / Forderung anlegen' : 'Add Loan'}>
+      {/* Create / Edit Loan Modal */}
+      <Modal
+        open={loanModalOpen}
+        onClose={() => {
+          setLoanModalOpen(false);
+          setEditingLoan(null);
+        }}
+        title={
+          editingLoan
+            ? isDe
+              ? 'Darlehen / Forderung bearbeiten'
+              : 'Edit Loan'
+            : isDe
+            ? 'Darlehen / Forderung anlegen'
+            : 'Add Loan'
+        }
+      >
         <form onSubmit={handleSaveLoan} className="space-y-4">
           <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#EBEBF0]/70 dark:bg-[#1C1C1F]">
             {(['LEND', 'BORROW'] as const).map((t) => (
@@ -267,13 +308,13 @@ export const LoansView: React.FC = () => {
             </div>
             <div>
               <label className="block text-xs font-medium text-[#74747A] mb-1.5">
-                {isDe ? 'Betrag' : 'Amount'} (
+                {isDe ? 'Startbetrag' : 'Principal Amount'} (
                 {(accountId ? data.accounts.find((a) => a.id === accountId)?.currency : undefined) ?? data.settings.currency})
               </label>
               <input
                 type="number"
                 required
-                min="0.01"
+                min={editingLoan ? '0' : '0.01'}
                 step="0.01"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
@@ -336,7 +377,7 @@ export const LoansView: React.FC = () => {
       >
         {activeLoan &&
           (() => {
-            const totals = computeLoanTotals(activeLoan, data.loanRecords);
+            const totals = computeLoanTotals(activeLoan, data.loanRecords, data.accounts, data.settings.currency, data.exchangeRates);
             const linkedAcc = activeLoan.accountId ? data.accounts.find((a) => a.id === activeLoan.accountId) : undefined;
             const loanCurrency = linkedAcc?.currency ?? data.settings.currency;
             return (
@@ -445,7 +486,7 @@ export const LoansView: React.FC = () => {
                                 : 'Top-up'}
                               {r.note ? ` · ${r.note}` : ''}
                             </p>
-                            <p className="text-[#74747A]">{formatShortDate(r.dateTime)}</p>
+                            <p className="text-[#74747A]">{formatShortDate(r.dateTime, lang)}</p>
                           </div>
                           <div className="flex items-center gap-2">
                             <span className={`font-mono tabular-nums font-bold ${r.loanRecordType === 'DECREASE' ? 'text-[#12B880]' : 'text-[#F53D3D]'}`}>
@@ -467,18 +508,28 @@ export const LoansView: React.FC = () => {
                   )}
                 </div>
 
-                <div className="flex justify-between pt-3 border-t border-[#EBEBF0] dark:border-[#242428]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      deleteLoan(activeLoan.id);
-                      setSelectedLoan(null);
-                    }}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F53D3D] hover:underline"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    {isDe ? 'Eintrag löschen' : 'Delete Loan'}
-                  </button>
+                <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#EBEBF0] dark:border-[#242428]">
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => openEditLoan(activeLoan)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5C3DF5] hover:underline"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      {isDe ? 'Bearbeiten' : 'Edit'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        deleteLoan(activeLoan.id);
+                        setSelectedLoan(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F53D3D] hover:underline"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {isDe ? 'Eintrag löschen' : 'Delete Loan'}
+                    </button>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setSelectedLoan(null)}

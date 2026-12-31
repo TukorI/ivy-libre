@@ -143,7 +143,7 @@ export function createDemoData(): IvyWalletData {
       { id: 'demo-g2', name: 'Sommerurlaub Alpen', targetAmount: 1800, savedAmount: 750, targetDate: daysAhead(150).slice(0, 10), accountId: accSpar, color: '#3193F5', icon: 'plane', orderNum: 1 },
     ],
     loans: [
-      { id: 'demo-l1', name: 'WG-Ausgleich (Alex)', amount: 64.5, type: 'LEND', color: '#5C3DF5', icon: 'users', orderNum: 0, accountId: accGiro, note: 'Gemeinsamer Wocheneinkauf 50/50', dateTime: daysAgo(5) },
+      { id: 'demo-l1', name: 'WG / Alex', amount: 64.5, type: 'LEND', color: '#5C3DF5', icon: 'users', orderNum: 0, accountId: accGiro, note: 'Gemeinsamer Wocheneinkauf 50/50', dateTime: daysAgo(5) },
     ],
     loanRecords: [],
     plannedPaymentRules: [

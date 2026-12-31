@@ -16,11 +16,11 @@ import type {
   Transaction,
 } from '../types';
 import { createDemoData, createSeedData } from '../data/seed';
-import { advanceDate, generateId, isTransactionInPeriod } from '../utils/math';
+import { advanceDate, generateId, getInitialActivePeriod, isTransactionInPeriod } from '../utils/math';
 import { applyRulesToTransactions } from '../utils/rules';
 import { mergeWalletData } from '../utils/webdav';
 import { decryptVault, encryptVault } from '../utils/crypto';
-import { verifyPin } from '../utils/pin';
+import { hashPin, sanitizeTransactionAttachments, verifyPin } from '../utils/pin';
 import {
   clearEncryptedVaultFromIndexedDb,
   clearPlaintextWalletFromIndexedDb,
@@ -46,6 +46,8 @@ export interface EncryptedLocalMeta {
   pinAlgorithm?: 'pbkdf2-sha256' | 'sha256';
   webauthnCredentialId?: string;
   webauthnLabel?: string;
+  autoLockOnBlur?: boolean;
+  autoLockMinutes?: number;
   theme?: AppSettings['theme'];
   language?: 'en' | 'de';
 }
@@ -66,30 +68,60 @@ function readEncryptedMeta(): EncryptedLocalMeta | null {
 
 function normalizeWalletData(parsed: Partial<IvyWalletData>): IvyWalletData {
   const seed = createSeedData();
+  const rawSupportUrl = typeof parsed.settings?.supportUrl === 'string' ? parsed.settings.supportUrl.trim() : '';
+  const safeSupportUrl = /^https?:\/\/.+/i.test(rawSupportUrl) ? rawSupportUrl : '';
+  const rawStartDay = Number(parsed.settings?.startDayOfMonth ?? seed.settings.startDayOfMonth);
+  const clampedStartDay = Number.isFinite(rawStartDay) ? Math.min(28, Math.max(1, Math.round(rawStartDay))) : 1;
+  const rawBuffer = Number(parsed.settings?.bufferAmount ?? seed.settings.bufferAmount);
+  const safeBuffer = Number.isFinite(rawBuffer) ? Math.max(0, rawBuffer) : seed.settings.bufferAmount;
+
   return {
     version: parsed.version ?? 3,
     updatedAt: parsed.updatedAt,
     accounts: Array.isArray(parsed.accounts) ? parsed.accounts : seed.accounts,
     categories: Array.isArray(parsed.categories) ? parsed.categories : seed.categories,
-    transactions: Array.isArray(parsed.transactions) ? parsed.transactions : seed.transactions,
-    budgets: Array.isArray(parsed.budgets) ? parsed.budgets : [],
-    savingGoals: Array.isArray(parsed.savingGoals) ? parsed.savingGoals : seed.savingGoals,
+    transactions: Array.isArray(parsed.transactions)
+      ? parsed.transactions.map((t) => ({
+          ...t,
+          amount: Math.max(0, Number(t.amount) || 0),
+          toAmount: t.toAmount !== undefined ? Math.max(0, Number(t.toAmount) || 0) : undefined,
+          attachments: sanitizeTransactionAttachments(t.attachments),
+        }))
+      : seed.transactions,
+    budgets: Array.isArray(parsed.budgets)
+      ? parsed.budgets.map((b) => ({ ...b, amount: Math.max(0, Number(b.amount) || 0) }))
+      : [],
+    savingGoals: Array.isArray(parsed.savingGoals)
+      ? parsed.savingGoals.map((g) => ({
+          ...g,
+          targetAmount: Math.max(0, Number(g.targetAmount) || 0),
+          savedAmount: Math.max(0, Number(g.savedAmount) || 0),
+        }))
+      : seed.savingGoals,
     categoryRules: Array.isArray(parsed.categoryRules) ? parsed.categoryRules : seed.categoryRules,
-    loans: Array.isArray(parsed.loans) ? parsed.loans : [],
-    loanRecords: Array.isArray(parsed.loanRecords) ? parsed.loanRecords : [],
-    plannedPaymentRules: Array.isArray(parsed.plannedPaymentRules) ? parsed.plannedPaymentRules : [],
+    loans: Array.isArray(parsed.loans)
+      ? parsed.loans.map((l) => ({ ...l, amount: Math.max(0, Number(l.amount) || 0) }))
+      : [],
+    loanRecords: Array.isArray(parsed.loanRecords)
+      ? parsed.loanRecords.map((r) => ({ ...r, amount: Math.max(0, Number(r.amount) || 0) }))
+      : [],
+    plannedPaymentRules: Array.isArray(parsed.plannedPaymentRules)
+      ? parsed.plannedPaymentRules.map((p) => ({ ...p, amount: Math.max(0, Number(p.amount) || 0) }))
+      : [],
     exchangeRates: Array.isArray(parsed.exchangeRates) ? parsed.exchangeRates : seed.exchangeRates,
     settings: {
       ...seed.settings,
       ...(parsed.settings ?? {}),
       language: parsed.settings?.language ?? seed.settings.language,
+      startDayOfMonth: clampedStartDay,
+      bufferAmount: safeBuffer,
       webdav: {
         url: parsed.settings?.webdav?.url ?? '',
         username: parsed.settings?.webdav?.username ?? '',
         filename: parsed.settings?.webdav?.filename ?? 'ivy-libre-vault.ivye2ee',
         lastSyncAt: parsed.settings?.webdav?.lastSyncAt,
       },
-      supportUrl: parsed.settings?.supportUrl ?? '',
+      supportUrl: safeSupportUrl,
     },
     features: { ...seed.features, ...(parsed.features ?? {}) },
   };
@@ -106,6 +138,8 @@ function loadInitialData(): { data: IvyWalletData; hadLocalStorage: boolean; enc
       pinAlgorithm: meta.pinAlgorithm,
       webauthnCredentialId: meta.webauthnCredentialId,
       webauthnLabel: meta.webauthnLabel,
+      autoLockOnBlur: meta.autoLockOnBlur ?? false,
+      autoLockMinutes: meta.autoLockMinutes ?? 0,
       theme: meta.theme ?? shell.settings.theme,
       language: meta.language ?? shell.settings.language,
       localEncryptionEnabled: true,
@@ -163,11 +197,13 @@ interface WalletContextValue {
   enterDemoMode: () => void;
   exitDemoMode: () => void;
 
-  // Local AES-256-GCM Vault Encryption
+  // Local AES-256-GCM Vault Encryption & PIN
   isLocalVaultLocked: boolean;
   unlockEncryptedLocalVault: (pin: string) => Promise<boolean>;
   enableLocalEncryption: (pin: string) => Promise<boolean>;
   disableLocalEncryption: () => Promise<void>;
+  updatePin: (newPin: string, currentPin?: string) => Promise<boolean>;
+  removePin: () => Promise<void>;
 
   // Transactions
   upsertTransaction: (trn: Omit<Transaction, 'id'> & { id?: string }) => void;
@@ -243,15 +279,13 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const [isLocalVaultLocked, setIsLocalVaultLocked] = useState<boolean>(Boolean(initialLoad.encryptedMeta));
   const localPassphraseRef = useRef<string | null>(null);
+  const vaultPersistSeqRef = useRef(0);
 
   const [hydratedIdb, setHydratedIdb] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const now = new Date();
-  const [period, setPeriod] = useState<TimePeriod>({
-    month: now.getMonth(),
-    year: now.getFullYear(),
-    mode: 'month',
-  });
+  const [period, setPeriod] = useState<TimePeriod>(() =>
+    getInitialActivePeriod(initialLoad.data.settings.startDayOfMonth)
+  );
 
   // Hydrate from IndexedDB on startup (only if strictly newer OR localStorage was unavailable)
   useEffect(() => {
@@ -278,9 +312,11 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [initialLoad.encryptedMeta, initialLoad.hadLocalStorage]);
 
-  // Persist changes to IndexedDB + localStorage (never overwrite user data while in Demo Mode or while locked!)
+  // Persist changes to IndexedDB + localStorage (strictly serialized to prevent stale async overwrites)
   useEffect(() => {
     if (!hydratedIdb || isDemoMode || isLocalVaultLocked) return;
+
+    const seq = ++vaultPersistSeqRef.current;
 
     if (data.settings.localEncryptionEnabled && localPassphraseRef.current && data.settings.pinHash && data.settings.pinSalt) {
       const passphrase = localPassphraseRef.current;
@@ -291,6 +327,8 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         pinAlgorithm: data.settings.pinAlgorithm,
         webauthnCredentialId: data.settings.webauthnCredentialId,
         webauthnLabel: data.settings.webauthnLabel,
+        autoLockOnBlur: data.settings.autoLockOnBlur,
+        autoLockMinutes: data.settings.autoLockMinutes,
         theme: data.settings.theme,
         language: data.settings.language,
       };
@@ -300,14 +338,18 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } catch {
         // ignore quota errors
       }
-      void encryptVault(data, passphrase).then((vault) => {
-        void writeEncryptedVaultToIndexedDb(vault);
-        void clearPlaintextWalletFromIndexedDb();
+      void encryptVault(data, passphrase).then(async (vault) => {
+        if (seq !== vaultPersistSeqRef.current) return;
+        await writeEncryptedVaultToIndexedDb(vault);
+        if (seq !== vaultPersistSeqRef.current) return;
+        await clearPlaintextWalletFromIndexedDb();
       });
       return;
     }
 
-    void writeWalletToIndexedDb(data);
+    void writeWalletToIndexedDb(data).then(() => {
+      if (seq !== vaultPersistSeqRef.current) return;
+    });
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
       localStorage.removeItem(VAULT_META_KEY);
@@ -346,18 +388,36 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }, action ? 6500 : 3400);
   }, []);
 
-  // StrictMode-safe atomic undo + state update (no nested setState inside updater!)
+  const isDe = data.settings.language === 'de';
+  const undoLabel = isDe ? 'Rückgängig' : 'Undo';
+
+  // StrictMode-safe atomic undo + state update (preserves security/encryption state so Undo never disables vault encryption!)
   const undoLastChange = useCallback(() => {
     setBundle((prev) => {
       if (prev.undoStack.length === 0) return prev;
       const snapshot = prev.undoStack[prev.undoStack.length - 1];
+      const curSec = prev.data.settings;
       return {
-        data: { ...snapshot, updatedAt: new Date().toISOString() },
+        data: {
+          ...snapshot,
+          updatedAt: new Date().toISOString(),
+          settings: {
+            ...snapshot.settings,
+            pinHash: curSec.pinHash,
+            pinSalt: curSec.pinSalt,
+            pinAlgorithm: curSec.pinAlgorithm,
+            webauthnCredentialId: curSec.webauthnCredentialId,
+            webauthnLabel: curSec.webauthnLabel,
+            autoLockOnBlur: curSec.autoLockOnBlur,
+            autoLockMinutes: curSec.autoLockMinutes,
+            localEncryptionEnabled: curSec.localEncryptionEnabled,
+          },
+        },
         undoStack: prev.undoStack.slice(0, -1),
       };
     });
-    notify('Change undone', 'info');
-  }, [notify]);
+    notify(isDe ? 'Änderung rückgängig gemacht' : 'Change undone', 'info');
+  }, [isDe, notify]);
 
   const applyWithUndo = useCallback((updater: (prev: IvyWalletData) => IvyWalletData) => {
     setBundle((prev) => {
@@ -418,8 +478,22 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     try {
       const decrypted = await decryptVault(vault, pin);
+      const normalized = normalizeWalletData(decrypted.data);
+
+      // Transparently upgrade legacy SHA-256 PIN metadata to PBKDF2-HMAC-SHA256
+      if (meta.pinAlgorithm !== 'pbkdf2-sha256') {
+        const upgraded = await hashPin(pin);
+        normalized.settings = {
+          ...normalized.settings,
+          pinHash: upgraded.hash,
+          pinSalt: upgraded.salt,
+          pinAlgorithm: upgraded.algorithm,
+          localEncryptionEnabled: true,
+        };
+      }
+
       localPassphraseRef.current = pin;
-      setBundle({ data: normalizeWalletData(decrypted.data), undoStack: [] });
+      setBundle({ data: normalized, undoStack: [] });
       setIsLocalVaultLocked(false);
       return true;
     } catch {
@@ -429,10 +503,18 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const enableLocalEncryption = useCallback(
     async (pin: string): Promise<boolean> => {
+      if (isDemoMode) {
+        notify(
+          isDe ? 'Bitte erst die Demo-Sandbox beenden.' : 'Exit Demo Sandbox first.',
+          'error'
+        );
+        return false;
+      }
       if (!data.settings.pinHash || !data.settings.pinSalt) return false;
       const valid = await verifyPin(pin, data.settings.pinHash, data.settings.pinSalt, data.settings.pinAlgorithm);
       if (!valid) return false;
 
+      vaultPersistSeqRef.current += 1;
       localPassphraseRef.current = pin;
       const nextData: IvyWalletData = {
         ...data,
@@ -450,6 +532,8 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         pinAlgorithm: data.settings.pinAlgorithm,
         webauthnCredentialId: data.settings.webauthnCredentialId,
         webauthnLabel: data.settings.webauthnLabel,
+        autoLockOnBlur: data.settings.autoLockOnBlur,
+        autoLockMinutes: data.settings.autoLockMinutes,
         theme: data.settings.theme,
         language: data.settings.language,
       };
@@ -459,7 +543,7 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } catch {
         // ignore
       }
-      setBundle((prev) => ({ ...prev, data: nextData }));
+      setBundle({ data: nextData, undoStack: [] });
       notify(
         data.settings.language === 'de'
           ? 'Lokale AES-256-GCM Verschlüsselung aktiviert'
@@ -468,10 +552,12 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       );
       return true;
     },
-    [data, notify]
+    [data, isDe, isDemoMode, notify]
   );
 
   const disableLocalEncryption = useCallback(async () => {
+    if (isDemoMode) return;
+    vaultPersistSeqRef.current += 1;
     localPassphraseRef.current = null;
     await clearEncryptedVaultFromIndexedDb();
     try {
@@ -479,9 +565,13 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     } catch {
       // ignore
     }
-    updateDataTimestamped((prev) => ({
-      ...prev,
-      settings: { ...prev.settings, localEncryptionEnabled: false },
+    setBundle((prev) => ({
+      data: {
+        ...prev.data,
+        updatedAt: new Date().toISOString(),
+        settings: { ...prev.data.settings, localEncryptionEnabled: false },
+      },
+      undoStack: [],
     }));
     notify(
       data.settings.language === 'de'
@@ -489,7 +579,139 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         : 'Local vault encryption disabled',
       'info'
     );
-  }, [data.settings.language, notify, updateDataTimestamped]);
+  }, [data.settings.language, isDemoMode, notify]);
+
+  const updatePin = useCallback(
+    async (newPin: string, currentPin?: string): Promise<boolean> => {
+      if (isDemoMode) {
+        notify(
+          isDe ? 'Bitte erst die Demo-Sandbox beenden, um die PIN zu ändern.' : 'Exit Demo Sandbox before changing PIN settings.',
+          'error'
+        );
+        return false;
+      }
+      const cleaned = newPin.replace(/\D/g, '');
+      if (cleaned.length < 4 || cleaned.length > 8) {
+        notify(isDe ? 'PIN muss 4 bis 8 Ziffern lang sein' : 'PIN must be 4 to 8 digits', 'error');
+        return false;
+      }
+
+      const hadPin = Boolean(data.settings.pinHash && data.settings.pinSalt);
+      if (hadPin && data.settings.pinHash && data.settings.pinSalt) {
+        const curCleaned = (currentPin ?? '').replace(/\D/g, '');
+        if (!curCleaned) {
+          notify(isDe ? 'Bitte aktuellen PIN zur Bestätigung eingeben' : 'Please enter your current PIN to confirm', 'error');
+          return false;
+        }
+        const ok = await verifyPin(curCleaned, data.settings.pinHash, data.settings.pinSalt, data.settings.pinAlgorithm);
+        if (!ok) {
+          notify(isDe ? 'Aktueller PIN ist falsch' : 'Current PIN is incorrect', 'error');
+          return false;
+        }
+      }
+
+      const { hash, salt, algorithm } = await hashPin(cleaned);
+      const nextSettings: AppSettings = {
+        ...data.settings,
+        pinHash: hash,
+        pinSalt: salt,
+        pinAlgorithm: algorithm,
+      };
+      const nextData: IvyWalletData = {
+        ...data,
+        updatedAt: new Date().toISOString(),
+        settings: nextSettings,
+      };
+
+      if (data.settings.localEncryptionEnabled) {
+        vaultPersistSeqRef.current += 1;
+        localPassphraseRef.current = cleaned;
+        const vault = await encryptVault(nextData, cleaned);
+        await writeEncryptedVaultToIndexedDb(vault);
+        await clearPlaintextWalletFromIndexedDb();
+        const meta: EncryptedLocalMeta = {
+          encrypted: true,
+          pinHash: hash,
+          pinSalt: salt,
+          pinAlgorithm: algorithm,
+          webauthnCredentialId: nextSettings.webauthnCredentialId,
+          webauthnLabel: nextSettings.webauthnLabel,
+          autoLockOnBlur: nextSettings.autoLockOnBlur,
+          autoLockMinutes: nextSettings.autoLockMinutes,
+          theme: nextSettings.theme,
+          language: nextSettings.language,
+        };
+        try {
+          localStorage.setItem(VAULT_META_KEY, JSON.stringify(meta));
+          localStorage.removeItem(STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+      }
+
+      setBundle((prev) => ({
+        undoStack: [],
+        data: {
+          ...prev.data,
+          updatedAt: nextData.updatedAt,
+          settings: {
+            ...prev.data.settings,
+            pinHash: hash,
+            pinSalt: salt,
+            pinAlgorithm: algorithm,
+          },
+        },
+      }));
+      notify(
+        hadPin
+          ? isDe
+            ? 'PIN & lokaler Tresor aktualisiert'
+            : 'PIN & local vault updated'
+          : isDe
+          ? 'Lokaler PIN-Schutz aktiviert'
+          : 'Local PIN protection enabled',
+        'success'
+      );
+      return true;
+    },
+    [data, isDe, isDemoMode, notify]
+  );
+
+  const removePin = useCallback(async () => {
+    if (isDemoMode) {
+      notify(isDe ? 'Bitte erst die Demo-Sandbox beenden.' : 'Exit Demo Sandbox first.', 'error');
+      return;
+    }
+    if (data.settings.localEncryptionEnabled) {
+      vaultPersistSeqRef.current += 1;
+      localPassphraseRef.current = null;
+      await clearEncryptedVaultFromIndexedDb();
+      try {
+        localStorage.removeItem(VAULT_META_KEY);
+      } catch {
+        // ignore
+      }
+    }
+    setBundle((prev) => ({
+      undoStack: [],
+      data: {
+        ...prev.data,
+        updatedAt: new Date().toISOString(),
+        settings: {
+          ...prev.data.settings,
+          pinHash: undefined,
+          pinSalt: undefined,
+          pinAlgorithm: undefined,
+          webauthnCredentialId: undefined,
+          webauthnLabel: undefined,
+          autoLockOnBlur: false,
+          autoLockMinutes: 0,
+          localEncryptionEnabled: false,
+        },
+      },
+    }));
+    notify(isDe ? 'Lokale PIN-Sperre entfernt' : 'Local PIN lock removed', 'info');
+  }, [data.settings.localEncryptionEnabled, isDe, isDemoMode, notify]);
 
   const hasUnsyncedChanges = useMemo(() => {
     if (isDemoMode || !data.updatedAt) return false;
@@ -522,14 +744,26 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       applyWithUndo((prev) => {
         let nextLoans = prev.loans;
         let nextLoanRecords = prev.loanRecords;
-        let nextTrn: Transaction = { ...trn, id };
+        let nextTrn: Transaction = {
+          ...trn,
+          id,
+          amount: Math.max(0, Number(trn.amount) || 0),
+          toAmount: trn.toAmount !== undefined ? Math.max(0, Number(trn.toAmount) || 0) : undefined,
+          categoryId: trn.type === 'TRANSFER' ? undefined : trn.categoryId,
+          splits: trn.type === 'TRANSFER' ? undefined : trn.splits,
+          attachments: sanitizeTransactionAttachments(trn.attachments),
+        };
+
+        const existingTx = prev.transactions.find((t) => t.id === id);
+        const oldLoanRecordId = existingTx?.sharedSplit?.loanRecordId;
+        const oldLoanId = existingTx?.sharedSplit?.loanId;
 
         // Sync WG / Household shared split with a matching LEND loan
         if (nextTrn.type === 'EXPENSE' && nextTrn.sharedSplit && nextTrn.sharedSplit.partnerName.trim() && nextTrn.sharedSplit.partnerAmount > 0) {
           const partner = nextTrn.sharedSplit.partnerName.trim();
           const loanName = `WG / ${partner}`;
           let targetLoan = nextLoans.find(
-            (l) => l.id === nextTrn.sharedSplit?.loanId || (l.type === 'LEND' && l.name.toLowerCase() === loanName.toLowerCase())
+            (l) => l.type === 'LEND' && l.name.toLowerCase() === loanName.toLowerCase()
           );
 
           if (!targetLoan) {
@@ -542,18 +776,26 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               icon: 'users',
               orderNum: nextLoans.length,
               accountId: nextTrn.accountId,
-              note: 'Auto-tracked shared household expenses',
+              note: isDe ? 'Automatisch geteilte Haushaltsausgaben' : 'Auto-tracked shared household expenses',
               dateTime: nextTrn.dateTime,
             };
             nextLoans = [...nextLoans, targetLoan];
           }
 
-          const recordId = nextTrn.sharedSplit.loanRecordId ?? generateId();
+          const partnerSwitched = Boolean(oldLoanId && targetLoan.id !== oldLoanId);
+          if (partnerSwitched && oldLoanRecordId) {
+            nextLoanRecords = nextLoanRecords.filter((r) => r.id !== oldLoanRecordId);
+          }
+
+          const recordId =
+            !partnerSwitched && nextTrn.sharedSplit.loanRecordId
+              ? nextTrn.sharedSplit.loanRecordId
+              : generateId();
           const newRecord: LoanRecord = {
             id: recordId,
             loanId: targetLoan.id,
             amount: nextTrn.sharedSplit.partnerAmount,
-            note: `${nextTrn.title || 'Shared expense'} (${nextTrn.sharedSplit.partnerSharePct}%)`,
+            note: `${nextTrn.title || (isDe ? 'Geteilte Ausgabe' : 'Shared expense')} (${nextTrn.sharedSplit.partnerSharePct}%)`,
             dateTime: nextTrn.dateTime,
             interest: false,
             accountId: nextTrn.accountId,
@@ -574,6 +816,15 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               loanRecordId: recordId,
             },
           };
+        } else {
+          // WG split was disabled or transaction changed away from EXPENSE -> clean up stale loan record
+          if (oldLoanRecordId) {
+            nextLoanRecords = nextLoanRecords.filter((r) => r.id !== oldLoanRecordId);
+          }
+          nextTrn = {
+            ...nextTrn,
+            sharedSplit: undefined,
+          };
         }
 
         const exists = prev.transactions.some((t) => t.id === id);
@@ -586,12 +837,19 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             : [nextTrn, ...prev.transactions],
         };
       });
-      notify(trn.id ? 'Transaction updated' : 'Transaction added', 'success', {
-        label: 'Undo',
-        onClick: undoLastChange,
-      });
+      notify(
+        trn.id
+          ? isDe
+            ? 'Buchung aktualisiert'
+            : 'Transaction updated'
+          : isDe
+          ? 'Buchung gespeichert'
+          : 'Transaction added',
+        'success',
+        { label: undoLabel, onClick: undoLastChange }
+      );
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, notify, undoLabel, undoLastChange]
   );
 
   const deleteTransaction = useCallback(
@@ -605,9 +863,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           loanRecords: linkedLoanRecId ? prev.loanRecords.filter((r) => r.id !== linkedLoanRecId) : prev.loanRecords,
         };
       });
-      notify('Transaction deleted', 'info', { label: 'Undo', onClick: undoLastChange });
+      notify(isDe ? 'Buchung gelöscht' : 'Transaction deleted', 'info', { label: undoLabel, onClick: undoLastChange });
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, notify, undoLabel, undoLastChange]
   );
 
   const bulkDeleteTransactions = useCallback(
@@ -626,9 +884,13 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           loanRecords: removedRecIds.size > 0 ? prev.loanRecords.filter((r) => !removedRecIds.has(r.id)) : prev.loanRecords,
         };
       });
-      notify(`Deleted ${ids.length} transactions`, 'info', { label: 'Undo', onClick: undoLastChange });
+      notify(
+        isDe ? `${ids.length} Buchungen gelöscht` : `Deleted ${ids.length} transactions`,
+        'info',
+        { label: undoLabel, onClick: undoLastChange }
+      );
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, notify, undoLabel, undoLastChange]
   );
 
   const bulkCategorizeTransactions = useCallback(
@@ -641,12 +903,13 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           set.has(t.id) && t.type !== 'TRANSFER' ? { ...t, categoryId, splits: undefined } : t
         ),
       }));
-      notify(`Updated category on ${ids.length} transactions`, 'success', {
-        label: 'Undo',
-        onClick: undoLastChange,
-      });
+      notify(
+        isDe ? `Kategorie für ${ids.length} Buchungen geändert` : `Updated category on ${ids.length} transactions`,
+        'success',
+        { label: undoLabel, onClick: undoLastChange }
+      );
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, notify, undoLabel, undoLastChange]
   );
 
   const bulkImportTransactions = useCallback(
@@ -657,12 +920,13 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         categories: [...prev.categories, ...newCategories],
         transactions: [...transactions, ...prev.transactions],
       }));
-      notify(`Imported ${transactions.length} transactions`, 'success', {
-        label: 'Undo',
-        onClick: undoLastChange,
-      });
+      notify(
+        isDe ? `${transactions.length} Buchungen importiert` : `Imported ${transactions.length} transactions`,
+        'success',
+        { label: undoLabel, onClick: undoLastChange }
+      );
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, notify, undoLabel, undoLastChange]
   );
 
   // Accounts
@@ -683,9 +947,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             : [...prev.accounts, nextAcc],
         };
       });
-      notify(acc.id ? 'Account updated' : 'Account created', 'success');
+      notify(acc.id ? (isDe ? 'Konto aktualisiert' : 'Account updated') : isDe ? 'Konto erstellt' : 'Account created', 'success');
     },
-    [notify, updateDataTimestamped]
+    [isDe, notify, updateDataTimestamped]
   );
 
   const deleteAccount = useCallback(
@@ -695,17 +959,18 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         accounts: prev.accounts.filter((a) => a.id !== id),
         transactions: prev.transactions.filter((t) => t.accountId !== id && t.toAccountId !== id),
         plannedPaymentRules: prev.plannedPaymentRules.filter((r) => r.accountId !== id),
-        budgets: prev.budgets.map((b) => ({
-          ...b,
-          accountIds: b.accountIds.filter((aid) => aid !== id),
-        })),
+        budgets: prev.budgets.flatMap((b) => {
+          if (b.accountIds.length === 0) return [b];
+          const remainingIds = b.accountIds.filter((aid) => aid !== id);
+          return remainingIds.length > 0 ? [{ ...b, accountIds: remainingIds }] : [];
+        }),
         savingGoals: prev.savingGoals.map((g) => (g.accountId === id ? { ...g, accountId: undefined } : g)),
         loans: prev.loans.map((l) => (l.accountId === id ? { ...l, accountId: undefined } : l)),
         loanRecords: prev.loanRecords.map((r) => (r.accountId === id ? { ...r, accountId: undefined } : r)),
       }));
-      notify('Account deleted', 'info', { label: 'Undo', onClick: undoLastChange });
+      notify(isDe ? 'Konto gelöscht' : 'Account deleted', 'info', { label: undoLabel, onClick: undoLastChange });
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, notify, undoLabel, undoLastChange]
   );
 
   // Categories & Rules
@@ -726,9 +991,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             : [...prev.categories, nextCat],
         };
       });
-      notify(cat.id ? 'Category updated' : 'Category created', 'success');
+      notify(cat.id ? (isDe ? 'Kategorie aktualisiert' : 'Category updated') : isDe ? 'Kategorie erstellt' : 'Category created', 'success');
     },
-    [notify, updateDataTimestamped]
+    [isDe, notify, updateDataTimestamped]
   );
 
   const deleteCategory = useCallback(
@@ -743,18 +1008,19 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ? t.splits.map((s) => (s.categoryId === id ? { ...s, categoryId: undefined } : s))
             : undefined,
         })),
-        budgets: prev.budgets.map((b) => ({
-          ...b,
-          categoryIds: b.categoryIds.filter((cid) => cid !== id),
-        })),
+        budgets: prev.budgets.flatMap((b) => {
+          if (b.categoryIds.length === 0) return [b];
+          const remainingIds = b.categoryIds.filter((cid) => cid !== id);
+          return remainingIds.length > 0 ? [{ ...b, categoryIds: remainingIds }] : [];
+        }),
         categoryRules: prev.categoryRules.filter((r) => r.categoryId !== id),
         plannedPaymentRules: prev.plannedPaymentRules.map((r) =>
           r.categoryId === id ? { ...r, categoryId: undefined } : r
         ),
       }));
-      notify('Category deleted', 'info', { label: 'Undo', onClick: undoLastChange });
+      notify(isDe ? 'Kategorie gelöscht' : 'Category deleted', 'info', { label: undoLabel, onClick: undoLastChange });
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, notify, undoLabel, undoLastChange]
   );
 
   const upsertCategoryRule = useCallback(
@@ -770,9 +1036,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             : [nextRule, ...prev.categoryRules],
         };
       });
-      notify(rule.id ? 'Rule updated' : 'Auto-category rule added', 'success');
+      notify(rule.id ? (isDe ? 'Regel aktualisiert' : 'Rule updated') : isDe ? 'Auto-Regel hinzugefügt' : 'Auto-category rule added', 'success');
     },
-    [notify, updateDataTimestamped]
+    [isDe, notify, updateDataTimestamped]
   );
 
   const deleteCategoryRule = useCallback(
@@ -781,9 +1047,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ...prev,
         categoryRules: prev.categoryRules.filter((r) => r.id !== id),
       }));
-      notify('Rule deleted', 'info');
+      notify(isDe ? 'Regel gelöscht' : 'Rule deleted', 'info');
     },
-    [notify, updateDataTimestamped]
+    [isDe, notify, updateDataTimestamped]
   );
 
   // Fixed synchronous rule count (no React batching race!)
@@ -791,15 +1057,21 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const res = applyRulesToTransactions(data.transactions, data.categoryRules);
     if (res.matchedCount > 0) {
       applyWithUndo((prev) => ({ ...prev, transactions: res.updated }));
-      notify(`Auto-categorized ${res.matchedCount} transactions`, 'success', {
-        label: 'Undo',
-        onClick: undoLastChange,
-      });
+      notify(
+        isDe
+          ? `${res.matchedCount} Buchungen automatisch kategorisiert`
+          : `Auto-categorized ${res.matchedCount} transactions`,
+        'success',
+        { label: undoLabel, onClick: undoLastChange }
+      );
     } else {
-      notify('No uncategorized transactions matched current rules', 'info');
+      notify(
+        isDe ? 'Keine unkategorisierten Buchungen passten zu den Regeln' : 'No uncategorized transactions matched current rules',
+        'info'
+      );
     }
     return res.matchedCount;
-  }, [applyWithUndo, data.categoryRules, data.transactions, notify, undoLastChange]);
+  }, [applyWithUndo, data.categoryRules, data.transactions, isDe, notify, undoLabel, undoLastChange]);
 
   // Budgets
   const upsertBudget = useCallback(
@@ -819,9 +1091,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             : [...prev.budgets, nextBudget],
         };
       });
-      notify(budget.id ? 'Budget updated' : 'Budget created', 'success');
+      notify(budget.id ? (isDe ? 'Budget aktualisiert' : 'Budget updated') : isDe ? 'Budget erstellt' : 'Budget created', 'success');
     },
-    [notify, updateDataTimestamped]
+    [isDe, notify, updateDataTimestamped]
   );
 
   const deleteBudget = useCallback(
@@ -830,9 +1102,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ...prev,
         budgets: prev.budgets.filter((b) => b.id !== id),
       }));
-      notify('Budget deleted', 'info', { label: 'Undo', onClick: undoLastChange });
+      notify(isDe ? 'Budget gelöscht' : 'Budget deleted', 'info', { label: undoLabel, onClick: undoLastChange });
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, notify, undoLabel, undoLastChange]
   );
 
   // Saving Goals
@@ -853,9 +1125,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             : [...prev.savingGoals, nextGoal],
         };
       });
-      notify(goal.id ? 'Saving goal updated' : 'Saving goal created', 'success');
+      notify(goal.id ? (isDe ? 'Sparziel aktualisiert' : 'Saving goal updated') : isDe ? 'Sparziel erstellt' : 'Saving goal created', 'success');
     },
-    [notify, updateDataTimestamped]
+    [isDe, notify, updateDataTimestamped]
   );
 
   const adjustSavingGoalAmount = useCallback(
@@ -866,12 +1138,19 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           g.id === id ? { ...g, savedAmount: Math.max(0, Math.round((g.savedAmount + delta) * 100) / 100) } : g
         ),
       }));
-      notify(delta >= 0 ? 'Added funds to saving pot' : 'Withdrew from saving pot', 'success', {
-        label: 'Undo',
-        onClick: undoLastChange,
-      });
+      notify(
+        delta >= 0
+          ? isDe
+            ? 'Geld ins Sparziel eingezahlt'
+            : 'Added funds to saving pot'
+          : isDe
+          ? 'Aus Sparziel entnommen'
+          : 'Withdrew from saving pot',
+        'success',
+        { label: undoLabel, onClick: undoLastChange }
+      );
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, notify, undoLabel, undoLastChange]
   );
 
   const deleteSavingGoal = useCallback(
@@ -880,9 +1159,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ...prev,
         savingGoals: prev.savingGoals.filter((g) => g.id !== id),
       }));
-      notify('Saving goal deleted', 'info', { label: 'Undo', onClick: undoLastChange });
+      notify(isDe ? 'Sparziel gelöscht' : 'Saving goal deleted', 'info', { label: undoLabel, onClick: undoLastChange });
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, notify, undoLabel, undoLastChange]
   );
 
   // Loans & Records
@@ -903,9 +1182,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             : [...prev.loans, nextLoan],
         };
       });
-      notify(loan.id ? 'Loan updated' : 'Loan added', 'success');
+      notify(loan.id ? (isDe ? 'Eintrag aktualisiert' : 'Loan updated') : isDe ? 'Kredit / Auslage hinzugefügt' : 'Loan added', 'success');
     },
-    [notify, updateDataTimestamped]
+    [isDe, notify, updateDataTimestamped]
   );
 
   const deleteLoan = useCallback(
@@ -914,11 +1193,13 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ...prev,
         loans: prev.loans.filter((l) => l.id !== id),
         loanRecords: prev.loanRecords.filter((r) => r.loanId !== id),
-        transactions: prev.transactions.filter((t) => t.loanId !== id),
+        transactions: prev.transactions
+          .filter((t) => t.loanId !== id)
+          .map((t) => (t.sharedSplit?.loanId === id ? { ...t, sharedSplit: undefined } : t)),
       }));
-      notify('Loan deleted', 'info', { label: 'Undo', onClick: undoLastChange });
+      notify(isDe ? 'Eintrag gelöscht' : 'Loan deleted', 'info', { label: undoLabel, onClick: undoLastChange });
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, notify, undoLabel, undoLastChange]
   );
 
   const addLoanRecord = useCallback(
@@ -946,7 +1227,7 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               type: txType,
               accountId: record.accountId,
               amount: record.amount,
-              title: `${loan.name} — ${record.interest ? 'Interest' : record.loanRecordType === 'DECREASE' ? 'Repayment' : 'Added'}`,
+              title: `${loan.name} — ${record.interest ? (isDe ? 'Zinsen' : 'Interest') : record.loanRecordType === 'DECREASE' ? (isDe ? 'Rückzahlung' : 'Repayment') : (isDe ? 'Erhöhung' : 'Added')}`,
               description: record.note,
               dateTime: record.dateTime,
               loanId: loan.id,
@@ -962,9 +1243,12 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           transactions: nextTransactions,
         };
       });
-      notify('Loan record added', 'success', { label: 'Undo', onClick: undoLastChange });
+      notify(isDe ? 'Tilgung / Eintrag hinzugefügt' : 'Loan record added', 'success', {
+        label: undoLabel,
+        onClick: undoLastChange,
+      });
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, notify, undoLabel, undoLastChange]
   );
 
   const deleteLoanRecord = useCallback(
@@ -972,11 +1256,13 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       applyWithUndo((prev) => ({
         ...prev,
         loanRecords: prev.loanRecords.filter((r) => r.id !== id),
-        transactions: prev.transactions.filter((t) => t.loanRecordId !== id),
+        transactions: prev.transactions
+          .filter((t) => t.loanRecordId !== id)
+          .map((t) => (t.sharedSplit?.loanRecordId === id ? { ...t, sharedSplit: undefined } : t)),
       }));
-      notify('Loan record removed', 'info', { label: 'Undo', onClick: undoLastChange });
+      notify(isDe ? 'Eintrag entfernt' : 'Loan record removed', 'info', { label: undoLabel, onClick: undoLastChange });
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, notify, undoLabel, undoLastChange]
   );
 
   // Planned Payments
@@ -993,9 +1279,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             : [...prev.plannedPaymentRules, nextRule],
         };
       });
-      notify(rule.id ? 'Planned payment updated' : 'Planned payment created', 'success');
+      notify(rule.id ? (isDe ? 'Dauerauftrag aktualisiert' : 'Planned payment updated') : isDe ? 'Dauerauftrag erstellt' : 'Planned payment created', 'success');
     },
-    [notify, updateDataTimestamped]
+    [isDe, notify, updateDataTimestamped]
   );
 
   const deletePlannedRule = useCallback(
@@ -1004,9 +1290,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ...prev,
         plannedPaymentRules: prev.plannedPaymentRules.filter((r) => r.id !== id),
       }));
-      notify('Planned payment deleted', 'info', { label: 'Undo', onClick: undoLastChange });
+      notify(isDe ? 'Dauerauftrag gelöscht' : 'Planned payment deleted', 'info', { label: undoLabel, onClick: undoLastChange });
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, notify, undoLabel, undoLastChange]
   );
 
   const payPlannedRule = useCallback(
@@ -1020,7 +1306,7 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           accountId: rule.accountId,
           amount: rule.amount,
           categoryId: rule.categoryId,
-          title: rule.title || 'Planned Payment',
+          title: rule.title || (isDe ? 'Geplante Zahlung' : 'Planned Payment'),
           description: rule.description,
           dateTime: new Date().toISOString(),
           recurringRuleId: rule.id,
@@ -1039,9 +1325,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           plannedPaymentRules: nextRules,
         };
       });
-      notify('Payment recorded', 'success', { label: 'Undo', onClick: undoLastChange });
+      notify(isDe ? 'Zahlung verbucht' : 'Payment recorded', 'success', { label: undoLabel, onClick: undoLastChange });
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, notify, undoLabel, undoLastChange]
   );
 
   const skipPlannedRule = useCallback(
@@ -1058,9 +1344,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             );
         return { ...prev, plannedPaymentRules: nextRules };
       });
-      notify('Occurrence skipped', 'info', { label: 'Undo', onClick: undoLastChange });
+      notify(isDe ? 'Fälligkeit übersprungen' : 'Occurrence skipped', 'info', { label: undoLabel, onClick: undoLastChange });
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, notify, undoLabel, undoLastChange]
   );
 
   // Exchange rates
@@ -1082,9 +1368,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             : [...prev.exchangeRates, normalized],
         };
       });
-      notify('Exchange rate saved', 'success');
+      notify(isDe ? 'Wechselkurs gespeichert' : 'Exchange rate saved', 'success');
     },
-    [notify, updateDataTimestamped]
+    [isDe, notify, updateDataTimestamped]
   );
 
   const deleteExchangeRate = useCallback(
@@ -1099,9 +1385,9 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             )
         ),
       }));
-      notify('Exchange rate removed', 'info');
+      notify(isDe ? 'Wechselkurs entfernt' : 'Exchange rate removed', 'info');
     },
-    [notify, updateDataTimestamped]
+    [isDe, notify, updateDataTimestamped]
   );
 
   const syncExchangeRates = useCallback(async (): Promise<boolean> => {
@@ -1137,15 +1423,15 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
           return { ...prev, exchangeRates: Array.from(merged.values()) };
         });
-        notify('Exchange rates synced (EUR base)', 'success');
+        notify(isDe ? 'Wechselkurse aktualisiert (EUR-Basis)' : 'Exchange rates synced (EUR base)', 'success');
         return true;
       } catch {
         continue;
       }
     }
-    notify('Could not reach exchange rate feed — using saved rates', 'error');
+    notify(isDe ? 'Kurs-Feed nicht erreichbar — gespeicherte Kurse aktiv' : 'Could not reach exchange rate feed — using saved rates', 'error');
     return false;
-  }, [notify, updateDataTimestamped]);
+  }, [isDe, notify, updateDataTimestamped]);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setBundle((prev) => {
@@ -1177,33 +1463,86 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const replaceAllData = useCallback(
     (next: IvyWalletData) => {
-      setBundle({
-        data: normalizeWalletData({ ...next, updatedAt: new Date().toISOString() }),
-        undoStack: [],
+      if (isDemoMode) {
+        notify(
+          isDe ? 'Bitte erst die Demo-Sandbox beenden, bevor Daten wiederhergestellt werden.' : 'Exit Demo Sandbox before restoring data.',
+          'error'
+        );
+        return;
+      }
+      setBundle((prev) => {
+        const normalized = normalizeWalletData({ ...next, updatedAt: new Date().toISOString() });
+        const cur = prev.data.settings;
+        return {
+          data: {
+            ...normalized,
+            settings: {
+              ...normalized.settings,
+              pinHash: cur.pinHash,
+              pinSalt: cur.pinSalt,
+              pinAlgorithm: cur.pinAlgorithm,
+              webauthnCredentialId: cur.webauthnCredentialId,
+              webauthnLabel: cur.webauthnLabel,
+              autoLockOnBlur: cur.autoLockOnBlur,
+              autoLockMinutes: cur.autoLockMinutes,
+              localEncryptionEnabled: cur.localEncryptionEnabled,
+            },
+          },
+          undoStack: [],
+        };
       });
-      notify('Data restored successfully', 'success');
+      notify(isDe ? 'Daten erfolgreich wiederhergestellt' : 'Data restored successfully', 'success');
     },
-    [notify]
+    [isDe, isDemoMode, notify]
   );
 
   const mergeRemoteData = useCallback(
     (remote: IvyWalletData) => {
+      if (isDemoMode) {
+        notify(
+          isDe ? 'Bitte erst die Demo-Sandbox beenden.' : 'Exit Demo Sandbox first.',
+          'error'
+        );
+        return;
+      }
       applyWithUndo((prev) => mergeWalletData(prev, remote));
-      notify('Merged remote encrypted vault with local data', 'success', {
-        label: 'Undo',
-        onClick: undoLastChange,
-      });
+      notify(
+        isDe ? 'Remote-Tresor mit lokalen Daten zusammengeführt' : 'Merged remote encrypted vault with local data',
+        'success',
+        { label: undoLabel, onClick: undoLastChange }
+      );
     },
-    [applyWithUndo, notify, undoLastChange]
+    [applyWithUndo, isDe, isDemoMode, notify, undoLabel, undoLastChange]
   );
 
   const clearAllData = useCallback(() => {
+    if (isDemoMode) {
+      notify(
+        isDe ? 'Bitte erst die Demo-Sandbox beenden.' : 'Exit Demo Sandbox first.',
+        'error'
+      );
+      return;
+    }
     const seed = createSeedData();
-    applyWithUndo(() => ({
+    applyWithUndo((prev) => ({
       ...seed,
-      settings: { ...seed.settings, onboardingDismissed: true },
+      settings: {
+        ...seed.settings,
+        language: prev.settings.language,
+        theme: prev.settings.theme,
+        currency: prev.settings.currency,
+        pinHash: prev.settings.pinHash,
+        pinSalt: prev.settings.pinSalt,
+        pinAlgorithm: prev.settings.pinAlgorithm,
+        webauthnCredentialId: prev.settings.webauthnCredentialId,
+        webauthnLabel: prev.settings.webauthnLabel,
+        autoLockOnBlur: prev.settings.autoLockOnBlur,
+        autoLockMinutes: prev.settings.autoLockMinutes,
+        localEncryptionEnabled: prev.settings.localEncryptionEnabled,
+        onboardingDismissed: true,
+      },
       accounts: [
-        { id: generateId(), name: 'Cash', currency: seed.settings.currency, color: '#12B880', icon: 'banknote', includeInBalance: true, orderNum: 0 },
+        { id: generateId(), name: prev.settings.language === 'de' ? 'Bargeld' : 'Cash', currency: prev.settings.currency, color: '#12B880', icon: 'banknote', includeInBalance: true, orderNum: 0 },
       ],
       categories: seed.categories,
       transactions: [],
@@ -1214,8 +1553,11 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       loanRecords: [],
       plannedPaymentRules: [],
     }));
-    notify('All records cleared locally', 'info', { label: 'Undo', onClick: undoLastChange });
-  }, [applyWithUndo, notify, undoLastChange]);
+    notify(isDe ? 'Alle lokalen Buchungen gelöscht' : 'All records cleared locally', 'info', {
+      label: undoLabel,
+      onClick: undoLastChange,
+    });
+  }, [applyWithUndo, isDe, isDemoMode, notify, undoLabel, undoLastChange]);
 
   return (
     <WalletContext.Provider
@@ -1238,6 +1580,8 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         unlockEncryptedLocalVault,
         enableLocalEncryption,
         disableLocalEncryption,
+        updatePin,
+        removePin,
         upsertTransaction,
         deleteTransaction,
         bulkDeleteTransactions,

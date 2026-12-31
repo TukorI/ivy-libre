@@ -103,7 +103,8 @@ export const LockScreen: React.FC<LockScreenProps> = ({ onUnlock }) => {
         handleDigit(e.key);
       } else if (e.key === 'Backspace') {
         handleBackspace();
-      } else if (e.key === 'Enter' && pin.length >= 4) {
+      } else if (e.key === 'Enter' && pin.length >= 4 && !checking) {
+        e.preventDefault();
         void handleSubmit();
       }
     };
@@ -139,7 +140,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({ onUnlock }) => {
 
         {/* PIN Dots */}
         <div className="mt-5 flex items-center justify-center gap-2.5 h-8">
-          {[0, 1, 2, 3, 4, 5].map((idx) => (
+          {Array.from({ length: Math.max(6, Math.min(8, pin.length)) }, (_, idx) => (
             <span
               key={idx}
               className={`w-3 h-3 rounded-full transition-all ${

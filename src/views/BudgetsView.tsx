@@ -159,7 +159,13 @@ export const BudgetsView: React.FC = () => {
                       )}
                     </div>
                     <p className="text-xs text-[#74747A] mt-0.5 truncate">
-                      {determineBudgetType(b.categoryIds.length)}
+                      {isDe
+                        ? b.categoryIds.length === 0
+                          ? 'Gesamtbudget'
+                          : b.categoryIds.length === 1
+                          ? 'Kategorie-Budget'
+                          : `Multi-Kategorie (${b.categoryIds.length})`
+                        : determineBudgetType(b.categoryIds.length)}
                       {catNames ? ` · ${catNames}` : ''}
                     </p>
                   </div>

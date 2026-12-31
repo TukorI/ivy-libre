@@ -25,6 +25,7 @@ import {
   ShoppingCart,
   Smartphone,
   TrendingUp,
+  Users,
   Utensils,
   Wallet,
   Wrench,
@@ -61,6 +62,7 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   'book-open': BookOpen,
   globe: Globe,
   camera: Camera,
+  users: Users,
 };
 
 export const IvyIcon: React.FC<{ name?: string; className?: string }> = ({ name, className = 'w-4 h-4' }) => {

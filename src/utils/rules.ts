@@ -1,5 +1,20 @@
 import type { CategoryRule, Transaction, TransactionType } from '../types';
 
+const NESTED_QUANTIFIER_RE = /\([^)]*[+*{][^)]*\)\s*[+*{]/;
+const ADJACENT_QUANTIFIER_RE = /(?:[+*]|\{\d+(?:,\d*)?\})\s*(?:[+*]|\{\d+(?:,\d*)?\})/;
+
+export function isSafeRegexPattern(pattern: string): boolean {
+  const trimmed = pattern.trim();
+  if (!trimmed || trimmed.length > 120) return false;
+  if (NESTED_QUANTIFIER_RE.test(trimmed) || ADJACENT_QUANTIFIER_RE.test(trimmed)) return false;
+  try {
+    new RegExp(trimmed, 'i');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function matchCategoryRule(
   title: string | undefined,
   description: string | undefined,
@@ -17,9 +32,10 @@ export function matchCategoryRule(
     if (!rawPattern) continue;
 
     if (rule.matchMode === 'regex') {
+      if (!isSafeRegexPattern(rawPattern)) continue;
       try {
         const re = new RegExp(rawPattern, 'i');
-        if (re.test(`${title ?? ''} ${description ?? ''}`)) return rule;
+        if (re.test(`${title ?? ''} ${description ?? ''}`.slice(0, 512))) return rule;
       } catch {
         continue;
       }

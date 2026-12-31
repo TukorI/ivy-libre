@@ -6,7 +6,8 @@ import { formatPeriodLabel } from '../utils/format';
 
 export const PeriodSelector: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { period, setPeriod, shiftPeriod } = useWallet();
-  const { t } = useT();
+  const { t, lang } = useT();
+  const isDe = lang === 'de';
 
   const modeLabels: Record<'month' | 'year' | 'all', string> = {
     month: t('month_label'),
@@ -21,19 +22,19 @@ export const PeriodSelector: React.FC<{ compact?: boolean }> = ({ compact = fals
           type="button"
           onClick={() => shiftPeriod(-1)}
           disabled={period.mode === 'all'}
-          aria-label="Previous period"
+          aria-label={isDe ? 'Vorheriger Zeitraum' : 'Previous period'}
           className="p-1.5 rounded-md text-[#74747A] hover:text-[#09090A] dark:hover:text-[#FAFAFC] hover:bg-[#EBEBF0]/60 dark:hover:bg-[#232327] disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
         >
           <ChevronLeft className="w-4 h-4" />
         </button>
         <span className="px-2 sm:px-3 text-xs sm:text-sm font-semibold tabular-nums whitespace-nowrap min-w-[96px] sm:min-w-[120px] text-center">
-          {formatPeriodLabel(period)}
+          {formatPeriodLabel(period, lang)}
         </span>
         <button
           type="button"
           onClick={() => shiftPeriod(1)}
           disabled={period.mode === 'all'}
-          aria-label="Next period"
+          aria-label={isDe ? 'Nächster Zeitraum' : 'Next period'}
           className="p-1.5 rounded-md text-[#74747A] hover:text-[#09090A] dark:hover:text-[#FAFAFC] hover:bg-[#EBEBF0]/60 dark:hover:bg-[#232327] disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
         >
           <ChevronRight className="w-4 h-4" />

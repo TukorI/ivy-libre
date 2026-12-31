@@ -6,9 +6,12 @@ import { computeSavingGoalMonthlyPlan, convertAmount } from '../utils/math';
 import { formatMoney, formatShortDate } from '../utils/format';
 import { Modal } from '../components/Modal';
 import { IvyIcon } from '../components/IvyIcon';
+import { useT } from '../i18n/translations';
 
 export const SavingGoalsView: React.FC = () => {
   const { data, upsertSavingGoal, adjustSavingGoalAmount, deleteSavingGoal } = useWallet();
+  const { lang } = useT();
+  const isDe = lang === 'de';
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<SavingGoal | null>(null);
   const [name, setName] = useState('');
@@ -38,6 +41,7 @@ export const SavingGoalsView: React.FC = () => {
     formatMoney(val, curr, {
       showDecimals: data.features.showDecimalNumber,
       hideBalance: data.settings.hideBalance,
+      lang,
     });
 
   const openCreate = () => {
@@ -96,13 +100,15 @@ export const SavingGoalsView: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-[#09090A] dark:text-[#FAFAFC]">Saving Goals</h1>
+          <h1 className="text-xl font-bold tracking-tight text-[#09090A] dark:text-[#FAFAFC]">
+            {isDe ? 'Spartöpfe & Sparziele' : 'Saving Goals'}
+          </h1>
           <p className="text-xs text-[#74747A] mt-0.5">
-            Virtual pots reserved from your total balance ·{' '}
+            {isDe ? 'Virtuelle Spartöpfe aus deinem Gesamtsaldo · ' : 'Virtual pots reserved from your total balance · '}
             <span className="font-mono tabular-nums font-semibold text-[#09090A] dark:text-[#FAFAFC]">
               {fmt(totals.saved)}
             </span>{' '}
-            of {fmt(totals.target)}
+            {isDe ? 'von' : 'of'} {fmt(totals.target)}
           </p>
         </div>
         <button
@@ -111,15 +117,19 @@ export const SavingGoalsView: React.FC = () => {
           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC] whitespace-nowrap self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" />
-          New Saving Goal
+          {isDe ? 'Neues Sparziel' : 'New Saving Goal'}
         </button>
       </div>
 
       {data.savingGoals.length === 0 ? (
         <div className="py-16 px-4 text-center rounded-xl border border-dashed border-[#CBCBD6] dark:border-[#303033]">
-          <p className="text-sm font-semibold text-[#09090A] dark:text-[#FAFAFC]">No saving goals yet</p>
+          <p className="text-sm font-semibold text-[#09090A] dark:text-[#FAFAFC]">
+            {isDe ? 'Noch keine Sparziele' : 'No saving goals yet'}
+          </p>
           <p className="mt-1 text-xs text-[#74747A]">
-            Reserve virtual pots for emergencies, vacations, or annual bills — automatically deducted from your Safe-to-Spend forecast.
+            {isDe
+              ? 'Lege virtuelle Töpfe für Notgroschen, Urlaub oder Jahresrechnungen an — sie werden automatisch von deinem Frei-verfügbar-Budget abgezogen.'
+              : 'Reserve virtual pots for emergencies, vacations, or annual bills — automatically deducted from your Safe-to-Spend forecast.'}
           </p>
           <button
             type="button"
@@ -127,7 +137,7 @@ export const SavingGoalsView: React.FC = () => {
             className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC]"
           >
             <Plus className="w-4 h-4" />
-            Create First Goal
+            {isDe ? 'Erstes Sparziel anlegen' : 'Create First Goal'}
           </button>
         </div>
       ) : (
@@ -154,15 +164,15 @@ export const SavingGoalsView: React.FC = () => {
                       <div className="min-w-0">
                         <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC] truncate">{goal.name}</h2>
                         <p className="text-xs text-[#74747A] truncate">
-                          {linkedAcc ? linkedAcc.name : 'All accounts'}
-                          {goal.targetDate ? ` · ${formatShortDate(goal.targetDate)}` : ''}
+                          {linkedAcc ? linkedAcc.name : isDe ? 'Alle Konten' : 'All accounts'}
+                          {goal.targetDate ? ` · ${formatShortDate(goal.targetDate, lang)}` : ''}
                         </p>
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => openEdit(goal)}
-                      aria-label={`Edit ${goal.name}`}
+                      aria-label={isDe ? `${goal.name} bearbeiten` : `Edit ${goal.name}`}
                       className="p-1.5 rounded-lg text-[#74747A] hover:text-[#09090A] dark:hover:text-[#FAFAFC] hover:bg-[#EBEBF0]/60 dark:hover:bg-[#232327]"
                     >
                       <Pencil className="w-3.5 h-3.5" />
@@ -174,7 +184,7 @@ export const SavingGoalsView: React.FC = () => {
                       {fmt(goal.savedAmount, linkedAcc?.currency)}
                     </span>
                     <span className="text-xs font-mono tabular-nums text-[#74747A]">
-                      of {fmt(goal.targetAmount, linkedAcc?.currency)}
+                      {isDe ? 'von' : 'of'} {fmt(goal.targetAmount, linkedAcc?.currency)}
                     </span>
                   </div>
 
@@ -186,17 +196,25 @@ export const SavingGoalsView: React.FC = () => {
                   </div>
 
                   <div className="mt-2 flex items-center justify-between text-[11px] text-[#74747A] font-mono tabular-nums">
-                    <span>{plan.progress.toFixed(0)}% funded</span>
-                    <span>{completed ? 'Goal reached' : `${fmt(plan.remaining, linkedAcc?.currency)} left`}</span>
+                    <span>
+                      {plan.progress.toFixed(0)}% {isDe ? 'erreicht' : 'funded'}
+                    </span>
+                    <span>
+                      {completed
+                        ? isDe
+                          ? 'Ziel erreicht'
+                          : 'Goal reached'
+                        : `${fmt(plan.remaining, linkedAcc?.currency)} ${isDe ? 'offen' : 'left'}`}
+                    </span>
                   </div>
 
                   {plan.monthlyRecommended !== null && !completed && (
                     <p className="mt-2 text-xs text-[#74747A]">
-                      Suggested pace:{' '}
+                      {isDe ? 'Empfohlene Rate: ' : 'Suggested pace: '}
                       <span className="font-mono tabular-nums font-semibold text-[#09090A] dark:text-[#FAFAFC]">
-                        {fmt(plan.monthlyRecommended, linkedAcc?.currency)}/mo
+                        {fmt(plan.monthlyRecommended, linkedAcc?.currency)}/{isDe ? 'Monat' : 'mo'}
                       </span>{' '}
-                      ({plan.monthsLeft} mo)
+                      ({plan.monthsLeft} {isDe ? 'Mon.' : 'mo'})
                     </p>
                   )}
                 </div>
@@ -224,7 +242,7 @@ export const SavingGoalsView: React.FC = () => {
                     }}
                     className="py-1.5 px-3 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] text-[#09090A] dark:text-[#FAFAFC] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F]"
                   >
-                    Adjust
+                    {isDe ? 'Anpassen' : 'Adjust'}
                   </button>
                 </div>
               </div>
@@ -234,16 +252,30 @@ export const SavingGoalsView: React.FC = () => {
       )}
 
       {/* Create/Edit Goal Modal */}
-      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? 'Edit Saving Goal' : 'New Saving Goal'}>
+      <Modal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={
+          editing
+            ? isDe
+              ? 'Sparziel bearbeiten'
+              : 'Edit Saving Goal'
+            : isDe
+            ? 'Neues Sparziel'
+            : 'New Saving Goal'
+        }
+      >
         <form onSubmit={handleSave} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-[#74747A] mb-1.5">Goal Name</label>
+            <label className="block text-xs font-medium text-[#74747A] mb-1.5">
+              {isDe ? 'Name des Sparziels' : 'Goal Name'}
+            </label>
             <input
               type="text"
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Emergency Reserve"
+              placeholder={isDe ? 'z. B. Notgroschen' : 'e.g. Emergency Reserve'}
               className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm"
             />
           </div>
@@ -251,7 +283,8 @@ export const SavingGoalsView: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#74747A] mb-1.5">
-                Target Amount ({(accountId ? data.accounts.find((a) => a.id === accountId)?.currency : undefined) ?? data.settings.currency})
+                {isDe ? 'Zielbetrag' : 'Target Amount'} (
+                {(accountId ? data.accounts.find((a) => a.id === accountId)?.currency : undefined) ?? data.settings.currency})
               </label>
               <input
                 type="number"
@@ -266,7 +299,8 @@ export const SavingGoalsView: React.FC = () => {
             </div>
             <div>
               <label className="block text-xs font-medium text-[#74747A] mb-1.5">
-                Allocated So Far ({(accountId ? data.accounts.find((a) => a.id === accountId)?.currency : undefined) ?? data.settings.currency})
+                {isDe ? 'Bereits gespart' : 'Allocated So Far'} (
+                {(accountId ? data.accounts.find((a) => a.id === accountId)?.currency : undefined) ?? data.settings.currency})
               </label>
               <input
                 type="number"
@@ -282,7 +316,9 @@ export const SavingGoalsView: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-[#74747A] mb-1.5">Target Date (optional)</label>
+              <label className="block text-xs font-medium text-[#74747A] mb-1.5">
+                {isDe ? 'Zieldatum (optional)' : 'Target Date (optional)'}
+              </label>
               <input
                 type="date"
                 value={targetDate}
@@ -291,13 +327,15 @@ export const SavingGoalsView: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#74747A] mb-1.5">Account Link (optional)</label>
+              <label className="block text-xs font-medium text-[#74747A] mb-1.5">
+                {isDe ? 'Konto-Verknüpfung (optional)' : 'Account Link (optional)'}
+              </label>
               <select
                 value={accountId}
                 onChange={(e) => setAccountId(e.target.value)}
                 className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm"
               >
-                <option value="">All accounts</option>
+                <option value="">{isDe ? 'Alle Konten' : 'All accounts'}</option>
                 {data.accounts.map((a) => (
                   <option key={a.id} value={a.id}>{a.name} ({a.currency})</option>
                 ))}
@@ -306,7 +344,7 @@ export const SavingGoalsView: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#74747A] mb-1.5">Color</label>
+            <label className="block text-xs font-medium text-[#74747A] mb-1.5">{isDe ? 'Farbe' : 'Color'}</label>
             <div className="flex flex-wrap gap-2">
               {IVY_PALETTE.map((p) => (
                 <button
@@ -322,7 +360,7 @@ export const SavingGoalsView: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#74747A] mb-1.5">Icon</label>
+            <label className="block text-xs font-medium text-[#74747A] mb-1.5">{isDe ? 'Symbol' : 'Icon'}</label>
             <div className="grid grid-cols-7 gap-1.5">
               {ICON_CHOICES.slice(0, 14).map((ic) => (
                 <button
@@ -352,17 +390,17 @@ export const SavingGoalsView: React.FC = () => {
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F53D3D] hover:bg-[#F53D3D]/10 px-3 py-2 rounded-lg"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                Delete
+                {isDe ? 'Löschen' : 'Delete'}
               </button>
             ) : (
               <span />
             )}
             <div className="flex gap-2">
               <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 rounded-lg text-xs font-semibold text-[#74747A]">
-                Cancel
+                {isDe ? 'Abbrechen' : 'Cancel'}
               </button>
               <button type="submit" className="px-4 py-2 rounded-lg text-xs font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC]">
-                {editing ? 'Save Goal' : 'Create Goal'}
+                {editing ? (isDe ? 'Ziel speichern' : 'Save Goal') : isDe ? 'Ziel anlegen' : 'Create Goal'}
               </button>
             </div>
           </div>
@@ -373,7 +411,15 @@ export const SavingGoalsView: React.FC = () => {
       <Modal
         open={Boolean(adjustGoal)}
         onClose={() => setAdjustGoal(null)}
-        title={adjustGoal ? `Adjust "${adjustGoal.name}"` : 'Adjust Goal'}
+        title={
+          adjustGoal
+            ? isDe
+              ? `„${adjustGoal.name}“ anpassen`
+              : `Adjust "${adjustGoal.name}"`
+            : isDe
+            ? 'Sparziel anpassen'
+            : 'Adjust Goal'
+        }
         maxWidth="max-w-sm"
       >
         {adjustGoal && (() => {
@@ -381,7 +427,7 @@ export const SavingGoalsView: React.FC = () => {
           return (
             <div className="space-y-4">
               <p className="text-xs text-[#74747A]">
-                Current saved:{' '}
+                {isDe ? 'Aktuell gespart:' : 'Current saved:'}{' '}
                 <strong className="font-mono text-[#09090A] dark:text-[#FAFAFC]">
                   {fmt(adjustGoal.savedAmount, adjustAcc?.currency)}
                 </strong>
@@ -393,7 +439,7 @@ export const SavingGoalsView: React.FC = () => {
                 autoFocus
                 value={adjustDelta}
                 onChange={(e) => setAdjustDelta(e.target.value)}
-                placeholder="Amount (e.g. 250)"
+                placeholder={isDe ? 'Betrag (z. B. 250)' : 'Amount (e.g. 250)'}
                 className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm font-mono tabular-nums"
               />
               <div className="grid grid-cols-2 gap-2">
@@ -403,7 +449,7 @@ export const SavingGoalsView: React.FC = () => {
                   className="inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] text-[#F53D3D] hover:bg-[#F53D3D]/10"
                 >
                   <Minus className="w-3.5 h-3.5" />
-                  Withdraw
+                  {isDe ? 'Entnehmen' : 'Withdraw'}
                 </button>
                 <button
                   type="button"
@@ -411,7 +457,7 @@ export const SavingGoalsView: React.FC = () => {
                   className="inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold bg-[#12B880] text-white hover:bg-[#0C7A56]"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  Deposit
+                  {isDe ? 'Einzahlen' : 'Deposit'}
                 </button>
               </div>
             </div>

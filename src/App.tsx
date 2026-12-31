@@ -25,10 +25,11 @@ import {
 import type { AppScreen, Transaction, TransactionType } from './types';
 import { WalletProvider, useWallet } from './store/useWalletStore';
 import { useT, type TranslationKey } from './i18n/translations';
+import { syncDocumentSeo } from './utils/seo';
 import { HomeView } from './views/HomeView';
 import { AccountsView } from './views/AccountsView';
 import { TransactionsView } from './views/TransactionsView';
-import { AnalyticsView } from './views/AnalyticsView';
+import { AnalyticsView, type AnalyticsDrilldownFilter } from './views/AnalyticsView';
 import { BudgetsView } from './views/BudgetsView';
 import { SavingGoalsView } from './views/SavingGoalsView';
 import { CategoriesView } from './views/CategoriesView';
@@ -106,7 +107,13 @@ const AppContent: React.FC = () => {
   const [bankCsvModalOpen, setBankCsvModalOpen] = useState(false);
   const [receiptScannerOpen, setReceiptScannerOpen] = useState(false);
   const [wrapUpOpen, setWrapUpOpen] = useState(false);
-  const [txAccountFilter, setTxAccountFilter] = useState('');
+  const [txFilterPreset, setTxFilterPreset] = useState<{
+    accountId?: string;
+    categoryId?: string;
+    type?: 'ALL' | TransactionType;
+    tag?: string;
+    nonce: number;
+  }>({ nonce: 0 });
 
   const hasPin = Boolean(data.settings.pinHash && data.settings.pinSalt);
   const [locked, setLocked] = useState<boolean>(() =>
@@ -193,7 +200,20 @@ const AppContent: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    syncDocumentSeo(screen, lang);
+  }, [screen, lang]);
+
+  const showLockScreen = (locked && hasPin) || isLocalVaultLocked;
+
+  useEffect(() => {
+    if (showLockScreen) {
+      setPaletteOpen(false);
+    }
+  }, [showLockScreen]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (showLockScreen) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
@@ -201,7 +221,7 @@ const AppContent: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [showLockScreen]);
 
   const openNewTransaction = (type: TransactionType) => {
     setEditingTrn(null);
@@ -217,11 +237,28 @@ const AppContent: React.FC = () => {
   };
 
   const handleNavigate = (next: AppScreen) => {
-    if (next !== 'transactions') setTxAccountFilter('');
+    if (next !== 'transactions') {
+      setTxFilterPreset((prev) => ({ nonce: prev.nonce + 1 }));
+    }
     if (window.location.hash !== `#/${next}`) {
       window.location.hash = `#/${next}`;
     }
     setScreen(next);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  };
+
+  const navigateWithTransactionFilter = (filter: AnalyticsDrilldownFilter & { accountId?: string }) => {
+    setTxFilterPreset((prev) => ({
+      accountId: filter.accountId,
+      categoryId: filter.categoryId,
+      type: filter.type,
+      tag: filter.tag,
+      nonce: prev.nonce + 1,
+    }));
+    if (window.location.hash !== '#/transactions') {
+      window.location.hash = '#/transactions';
+    }
+    setScreen('transactions');
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   };
 
@@ -238,8 +275,6 @@ const AppContent: React.FC = () => {
     data.settings.supportUrl && /^https?:\/\/.+/i.test(data.settings.supportUrl.trim())
       ? data.settings.supportUrl.trim()
       : null;
-
-  const showLockScreen = (locked && hasPin) || isLocalVaultLocked;
 
   return (
     <>
@@ -514,20 +549,28 @@ const AppContent: React.FC = () => {
             {screen === 'accounts' && (
               <AccountsView
                 onFilterTransactionsByAccount={(accId) => {
-                  setTxAccountFilter(accId);
-                  handleNavigate('transactions');
+                  navigateWithTransactionFilter({ accountId: accId });
                 }}
               />
             )}
             {screen === 'transactions' && (
               <TransactionsView
-                key={txAccountFilter}
-                initialAccountFilter={txAccountFilter}
+                key={`tx-${txFilterPreset.nonce}`}
+                initialAccountFilter={txFilterPreset.accountId ?? ''}
+                initialCategoryFilter={txFilterPreset.categoryId ?? ''}
+                initialTypeFilter={txFilterPreset.type ?? 'ALL'}
+                initialTagFilter={txFilterPreset.tag ?? ''}
                 onOpenNewTransaction={openNewTransaction}
                 onEditTransaction={openEditTransaction}
               />
             )}
-            {screen === 'analytics' && <AnalyticsView />}
+            {screen === 'analytics' && (
+              <AnalyticsView
+                onDrilldownToTransactions={(filter) => {
+                  navigateWithTransactionFilter(filter);
+                }}
+              />
+            )}
             {screen === 'budgets' && <BudgetsView />}
             {screen === 'goals' && <SavingGoalsView />}
             {screen === 'categories' && <CategoriesView />}

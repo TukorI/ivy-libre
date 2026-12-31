@@ -19,6 +19,7 @@ import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from 'recharts';
 import type { AppScreen, Transaction, TransactionType } from '../types';
 import { useWallet } from '../store/useWalletStore';
 import {
+  computeAccountBalance,
   computeCashflowForecast,
   computePeriodStats,
   computeWalletBalance,
@@ -77,13 +78,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
       notify(isDe ? 'Bitte zuerst ein Konto anlegen' : 'Please create an account first', 'error');
       return;
     }
+    const fromAcc = data.accounts.find((a) => a.id === accId);
+    const toAcc = parsedQuick.toAccountId ? data.accounts.find((a) => a.id === parsedQuick.toAccountId) : undefined;
+    const convertedToAmount =
+      parsedQuick.type === 'TRANSFER' && fromAcc && toAcc && fromAcc.currency !== toAcc.currency
+        ? Math.round(convertAmount(parsedQuick.amount, fromAcc.currency, toAcc.currency, data.exchangeRates) * 100) / 100
+        : parsedQuick.amount;
+
     upsertTransaction({
       type: parsedQuick.type,
       amount: parsedQuick.amount,
       title: parsedQuick.title,
       accountId: accId,
       toAccountId: parsedQuick.toAccountId,
-      toAmount: parsedQuick.type === 'TRANSFER' ? parsedQuick.amount : undefined,
+      toAmount: parsedQuick.type === 'TRANSFER' ? convertedToAmount : undefined,
       categoryId: parsedQuick.categoryId,
       tags: parsedQuick.tags.length > 0 ? parsedQuick.tags : undefined,
       dateTime: parsedQuick.dateTime,
@@ -142,9 +150,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
       accounts: data.accounts,
       baseCurrency: data.settings.currency,
       exchangeRates: data.exchangeRates,
+      lang,
     });
     return subs.items.filter((s) => (s.priceChangePct ?? 0) > 0).slice(0, 3);
-  }, [data.transactions, data.plannedPaymentRules, data.accounts, data.settings.currency, data.exchangeRates]);
+  }, [data.transactions, data.plannedPaymentRules, data.accounts, data.settings.currency, data.exchangeRates, lang]);
 
   const bufferAmount = data.settings.bufferAmount;
   const bufferDiff = totalBalance - bufferAmount;
@@ -191,6 +200,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       showDecimals: data.features.showDecimalNumber,
       hideBalance: data.settings.hideBalance,
       showSign,
+      lang,
     });
 
   const hasGuardAlerts = anomalies.length > 0 || subscriptionHikes.length > 0;
@@ -290,34 +300,43 @@ export const HomeView: React.FC<HomeViewProps> = ({
               className="w-full bg-transparent text-sm text-[#09090A] dark:text-[#FAFAFC] placeholder:text-[#74747A] focus:outline-none"
             />
           </div>
-          {parsedQuick && (
-            <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 border-t sm:border-t-0 pt-2 sm:pt-0 border-[#EBEBF0] dark:border-[#242428]">
-              <span className="text-[11px] font-mono text-[#74747A] truncate max-w-[220px]">
-                <strong
-                  className={
-                    parsedQuick.type === 'INCOME'
-                      ? 'text-[#12B880]'
-                      : parsedQuick.type === 'TRANSFER'
-                      ? 'text-[#5C3DF5]'
-                      : 'text-[#F53D3D]'
-                  }
+          {parsedQuick && (() => {
+            const quickAcc = parsedQuick.accountId
+              ? data.accounts.find((a) => a.id === parsedQuick.accountId)
+              : data.accounts[0];
+            return (
+              <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 border-t sm:border-t-0 pt-2 sm:pt-0 border-[#EBEBF0] dark:border-[#242428]">
+                <span className="text-[11px] font-mono text-[#74747A] truncate max-w-[220px]">
+                  <strong
+                    className={
+                      parsedQuick.type === 'INCOME'
+                        ? 'text-[#12B880]'
+                        : parsedQuick.type === 'TRANSFER'
+                        ? 'text-[#5C3DF5]'
+                        : 'text-[#F53D3D]'
+                    }
+                  >
+                    {parsedQuick.type === 'INCOME' ? '+' : parsedQuick.type === 'TRANSFER' ? '⇄ ' : '-'}
+                    {formatMoney(parsedQuick.amount, quickAcc?.currency ?? data.settings.currency, {
+                      showDecimals: data.features.showDecimalNumber,
+                      hideBalance: data.settings.hideBalance,
+                      lang,
+                    })}
+                  </strong>
+                  {' · '}
+                  {parsedQuick.title}
+                  {parsedQuick.categoryId &&
+                    ` · ${data.categories.find((c) => c.id === parsedQuick.categoryId)?.name ?? ''}`}
+                </span>
+                <button
+                  type="submit"
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-[#5C3DF5] text-white hover:bg-[#4D33CC] transition-colors whitespace-nowrap"
                 >
-                  {parsedQuick.type === 'INCOME' ? '+' : parsedQuick.type === 'TRANSFER' ? '⇄ ' : '-'}
-                  {fmt(parsedQuick.amount)}
-                </strong>
-                {' · '}
-                {parsedQuick.title}
-                {parsedQuick.categoryId &&
-                  ` · ${data.categories.find((c) => c.id === parsedQuick.categoryId)?.name ?? ''}`}
-              </span>
-              <button
-                type="submit"
-                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-[#5C3DF5] text-white hover:bg-[#4D33CC] transition-colors whitespace-nowrap"
-              >
-                {isDe ? 'Buchen ↵' : 'Book ↵'}
-              </button>
-            </div>
-          )}
+                  {isDe ? 'Buchen ↵' : 'Book ↵'}
+                </button>
+              </div>
+            );
+          })()}
         </form>
       )}
 
@@ -416,7 +435,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
             <p className="text-xs font-medium text-[#74747A]">
-              {t('daily_safe_to_spend')} ({forecast.daysRemaining}{isDe ? 'T' : 'd'} · {formatShortDate(forecast.cycleEndDate)})
+              {t('daily_safe_to_spend')} ({forecast.daysRemaining}{isDe ? 'T' : 'd'} · {formatShortDate(forecast.cycleEndDate, lang)})
             </p>
             <div className="mt-1 flex items-baseline gap-3">
               <span className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-[#5C3DF5]">
@@ -573,7 +592,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         {status === 'overdue' ? (isDe ? 'Überfällig' : 'Overdue') : (isDe ? 'Bald fällig' : 'Due soon')}
                       </span>
                       {' · '}
-                      {formatShortDate(rule.startDate)}
+                      {formatShortDate(rule.startDate, lang)}
                       {' · '}
                       {acc?.name ?? (isDe ? 'Konto' : 'Account')}
                     </p>
@@ -584,6 +603,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       {formatMoney(rule.amount, acc?.currency ?? data.settings.currency, {
                         showDecimals: data.features.showDecimalNumber,
                         hideBalance: data.settings.hideBalance,
+                        lang,
                       })}
                     </span>
                     <button
@@ -737,15 +757,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {data.accounts.map((acc) => {
-              const bal = data.transactions.reduce((sum, tx) => {
-                if (tx.type === 'INCOME' && tx.accountId === acc.id) return sum + tx.amount;
-                if (tx.type === 'EXPENSE' && tx.accountId === acc.id) return sum - tx.amount;
-                if (tx.type === 'TRANSFER') {
-                  if (tx.accountId === acc.id) sum -= tx.amount;
-                  if (tx.toAccountId === acc.id) sum += tx.toAmount ?? tx.amount;
-                }
-                return sum;
-              }, 0);
+              const bal = computeAccountBalance(acc.id, data.transactions);
               return (
                 <button
                   key={acc.id}

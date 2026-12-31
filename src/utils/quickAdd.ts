@@ -21,6 +21,15 @@ export interface ParsedQuickAdd {
  *  - "500 Giro -> Sparkonto Rücklage"
  *  - "12,50 + 4,90 Bäckerei gestern #frühstück"
  */
+function normalizeQuickNumberTokens(expr: string): string {
+  return expr
+    .replace(/\u2212/g, '-')
+    .replace(/['’]/g, '')
+    .replace(/\d{1,3}(?:\.\d{3})+,\d{1,2}/g, (m) => m.replace(/\./g, '').replace(',', '.'))
+    .replace(/\d{1,3}(?:,\d{3})+\.\d{1,2}/g, (m) => m.replace(/,/g, ''))
+    .replace(/,/g, '.');
+}
+
 export function parseQuickAddInput(
   rawInput: string,
   accounts: Account[],
@@ -50,44 +59,46 @@ export function parseQuickAddInput(
     working = working.replace(/\b(heute|today)\b/i, '').trim();
   }
 
-  // 3. Detect explicit type prefix
+  // 3. Detect explicit type prefix or clear income keywords
   let explicitType: TransactionType | null = null;
-  if (/^\+/.test(working) || /\b(einnahme|income|gehalt|lohn|gutschrift)\b/i.test(working)) {
-    if (/^\+/.test(working)) {
-      explicitType = 'INCOME';
-      working = working.slice(1).trim();
-    } else if (/^(einnahme|income)\s+/i.test(working)) {
-      explicitType = 'INCOME';
-      working = working.replace(/^(einnahme|income)\s+/i, '').trim();
-    }
+  if (/^\+/.test(working)) {
+    explicitType = 'INCOME';
+    working = working.slice(1).trim();
+  } else if (/^(einnahme|income)\s+/i.test(working)) {
+    explicitType = 'INCOME';
+    working = working.replace(/^(einnahme|income)\s+/i, '').trim();
   } else if (/^(ausgabe|expense)\s+/i.test(working)) {
     explicitType = 'EXPENSE';
     working = working.replace(/^(ausgabe|expense)\s+/i, '').trim();
+  } else if (/\b(einnahme|income|gehalt|lohn|salär|gutschrift|erstattung|dividende|bonus)\b/i.test(working)) {
+    explicitType = 'INCOME';
   }
 
-  // 4. Extract leading or trailing arithmetic/amount token (supports German comma decimals like 14,90)
-  // Try leading expression like "12,50 + 4,90" or "14,90" or "-25.40"
+  // 4. Extract leading or trailing arithmetic/amount token (supports DE thousands 1.250,50, CH 1'250.50, and comma decimals)
   let amount: number | null = null;
   let rest = working;
 
-  const leadingExprMatch = working.match(/^(-?\d+(?:[.,]\d{1,2})?(?:\s*[+\-*/]\s*\d+(?:[.,]\d{1,2})?)*)(?:\s*(?:€|eur|chf|\$|gbp))?(?:\s+|$)/i);
+  const numAtom = '(?:\\d{1,3}(?:[.,\'’]\\d{3})+|\\d+)(?:[.,]\\d{1,2})?';
+  const leadingExprRe = new RegExp(`^(-?${numAtom}(?:\\s*[+\\-*/]\\s*${numAtom})*)(?:\\s*(?:€|eur|chf|\\$|gbp))?(?:\\s+|$)`, 'i');
+  const leadingExprMatch = working.match(leadingExprRe);
   if (leadingExprMatch) {
-    const rawExpr = leadingExprMatch[1].replace(/,/g, '.');
+    const rawExpr = normalizeQuickNumberTokens(leadingExprMatch[1]);
     const isNeg = rawExpr.startsWith('-');
     const evalVal = evaluateMathExpression(isNeg ? rawExpr.slice(1) : rawExpr);
     if (evalVal !== null && evalVal > 0) {
       amount = evalVal;
-      if (isNeg && !explicitType) explicitType = 'EXPENSE';
+      if (isNeg) explicitType = 'EXPENSE';
       rest = working.slice(leadingExprMatch[0].length).trim();
     }
   }
 
   if (amount === null) {
-    // Try trailing amount like "REWE 14,90"
-    const trailingMatch = working.match(/\s+([+-]?\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|chf|\$|gbp)?$/i);
+    const trailingRe = new RegExp(`\\s+([+-]?${numAtom})\\s*(?:€|eur|chf|\\$|gbp)?$`, 'i');
+    const trailingMatch = working.match(trailingRe);
     if (trailingMatch) {
-      const rawNum = trailingMatch[1].replace(/,/g, '.');
-      if (rawNum.startsWith('+') && !explicitType) explicitType = 'INCOME';
+      const rawNum = normalizeQuickNumberTokens(trailingMatch[1]);
+      if (rawNum.startsWith('+')) explicitType = 'INCOME';
+      else if (rawNum.startsWith('-')) explicitType = 'EXPENSE';
       const parsed = Math.abs(parseFloat(rawNum));
       if (Number.isFinite(parsed) && parsed > 0) {
         amount = Math.round(parsed * 100) / 100;

@@ -7,7 +7,7 @@ import { IvyIcon } from './IvyIcon';
 import { evaluateMathExpression, convertAmount, generateId } from '../utils/math';
 import { toDateTimeLocalValue } from '../utils/format';
 import { matchCategoryRule } from '../utils/rules';
-import { readReceiptFile } from '../utils/pin';
+import { isSafeAttachmentDataUrl, readReceiptFile } from '../utils/pin';
 
 interface TransactionModalProps {
   open: boolean;
@@ -294,7 +294,8 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           }
         : undefined;
 
-    const isoDate = dateTime ? new Date(dateTime).toISOString() : new Date().toISOString();
+    const parsedDate = dateTime ? new Date(dateTime) : new Date();
+    const isoDate = Number.isNaN(parsedDate.getTime()) ? new Date().toISOString() : parsedDate.toISOString();
     upsertTransaction({
       id: editing?.id,
       type,
@@ -537,7 +538,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             {splitEnabled && (
               <div className="rounded-xl border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] p-3 space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[#09090A] dark:text-[#FAFAFC]">Split Breakdown</span>
+                  <span className="font-semibold text-[#09090A] dark:text-[#FAFAFC]">
+                    {lang === 'de' ? 'Aufteilung nach Kategorien' : 'Split Breakdown'}
+                  </span>
                   <span
                     className={`font-mono tabular-nums font-semibold ${
                       Math.abs(splitRemaining) <= 0.005 ? 'text-[#12B880]' : 'text-[#F57A3D]'
@@ -866,7 +869,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             <input
               ref={receiptInputRef}
               type="file"
-              accept="image/*,application/pdf"
+              accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,application/pdf"
               multiple
               onChange={handleAttachReceipts}
               className="hidden"
@@ -875,39 +878,44 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
           {attachments.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {attachments.map((att) => (
-                <div
-                  key={att.id}
-                  className="flex items-center justify-between gap-2 p-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A]"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {att.mimeType.startsWith('image/') ? (
-                      <img src={att.dataUrl} alt={att.name} className="w-8 h-8 rounded object-cover shrink-0" />
-                    ) : (
-                      <FileText className="w-6 h-6 text-[#5C3DF5] shrink-0" />
-                    )}
-                    <span className="text-xs font-medium truncate">{att.name}</span>
+              {attachments.map((att) => {
+                const safeUrl = isSafeAttachmentDataUrl(att.dataUrl) ? att.dataUrl : null;
+                return (
+                  <div
+                    key={att.id}
+                    className="flex items-center justify-between gap-2 p-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A]"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {safeUrl && att.mimeType.startsWith('image/') ? (
+                        <img src={safeUrl} alt={att.name} className="w-8 h-8 rounded object-cover shrink-0" />
+                      ) : (
+                        <FileText className="w-6 h-6 text-[#5C3DF5] shrink-0" />
+                      )}
+                      <span className="text-xs font-medium truncate">{att.name}</span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {safeUrl && (
+                        <a
+                          href={safeUrl}
+                          download={att.name}
+                          aria-label={`Download ${att.name}`}
+                          className="p-1 text-[#74747A] hover:text-[#5C3DF5]"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setAttachments((prev) => prev.filter((a) => a.id !== att.id))}
+                        aria-label={`Remove ${att.name}`}
+                        className="p-1 text-[#74747A] hover:text-[#F53D3D]"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <a
-                      href={att.dataUrl}
-                      download={att.name}
-                      aria-label={`Download ${att.name}`}
-                      className="p-1 text-[#74747A] hover:text-[#5C3DF5]"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => setAttachments((prev) => prev.filter((a) => a.id !== att.id))}
-                      aria-label={`Remove ${att.name}`}
-                      className="p-1 text-[#74747A] hover:text-[#F53D3D]"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

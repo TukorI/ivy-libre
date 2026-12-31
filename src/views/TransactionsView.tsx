@@ -15,22 +15,28 @@ interface TransactionsViewProps {
   onOpenNewTransaction: (type: TransactionType) => void;
   onEditTransaction: (trn: Transaction) => void;
   initialAccountFilter?: string;
+  initialCategoryFilter?: string;
+  initialTypeFilter?: 'ALL' | TransactionType;
+  initialTagFilter?: string;
 }
 
 export const TransactionsView: React.FC<TransactionsViewProps> = ({
   onOpenNewTransaction,
   onEditTransaction,
   initialAccountFilter = '',
+  initialCategoryFilter = '',
+  initialTypeFilter = 'ALL',
+  initialTagFilter = '',
 }) => {
   const { data, period, periodTransactions, bulkDeleteTransactions, bulkCategorizeTransactions, notify } = useWallet();
   const { lang } = useT();
   const isDe = lang === 'de';
 
   const [query, setQuery] = useState('');
-  const [typeFilter, setTypeFilter] = useState<'ALL' | TransactionType>('ALL');
+  const [typeFilter, setTypeFilter] = useState<'ALL' | TransactionType>(initialTypeFilter);
   const [accountFilter, setAccountFilter] = useState(initialAccountFilter);
-  const [categoryFilter, setCategoryFilter] = useState('');
-  const [tagFilter, setTagFilter] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState(initialCategoryFilter);
+  const [tagFilter, setTagFilter] = useState(initialTagFilter);
   const [importOpen, setImportOpen] = useState(false);
   const [exportingZip, setExportingZip] = useState(false);
 
@@ -110,7 +116,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
       data.accounts,
       data.categories,
       data.settings.currency,
-      `${formatPeriodLabel(period)} (${filtered.length})`,
+      `${formatPeriodLabel(period, lang)} (${filtered.length})`,
       {
         exchangeRates: data.exchangeRates,
         hideBalance: data.settings.hideBalance,
@@ -132,7 +138,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
         accounts: data.accounts,
         categories: data.categories,
         baseCurrency: data.settings.currency,
-        periodName: formatPeriodLabel(period),
+        periodName: formatPeriodLabel(period, lang),
         exchangeRates: data.exchangeRates,
         lang,
         onlyTaxTags: false,

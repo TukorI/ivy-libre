@@ -14,7 +14,8 @@ import {
   CartesianGrid,
   ReferenceLine,
 } from 'recharts';
-import { Download, Printer, SlidersHorizontal, AlertTriangle } from 'lucide-react';
+import { Download, Printer, SlidersHorizontal, AlertTriangle, ArrowUpRight } from 'lucide-react';
+import type { TimePeriod, TransactionType } from '../types';
 import { useWallet } from '../store/useWalletStore';
 import {
   computeCashflowTimeline,
@@ -30,12 +31,30 @@ import { PeriodSelector } from '../components/PeriodSelector';
 import { IvyIcon } from '../components/IvyIcon';
 import { useT } from '../i18n/translations';
 
-export const AnalyticsView: React.FC = () => {
-  const { data, period, periodTransactions, notify } = useWallet();
+export interface AnalyticsDrilldownFilter {
+  categoryId?: string;
+  type?: 'ALL' | TransactionType;
+  tag?: string;
+  period?: TimePeriod;
+}
+
+interface AnalyticsViewProps {
+  onDrilldownToTransactions?: (filter: AnalyticsDrilldownFilter) => void;
+}
+
+export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ onDrilldownToTransactions }) => {
+  const { data, period, setPeriod, periodTransactions, notify } = useWallet();
   const { t, lang } = useT();
   const isDe = lang === 'de';
   const [chartType, setChartType] = useState<'EXPENSE' | 'INCOME'>('EXPENSE');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+
+  const handleDrilldown = (filter: AnalyticsDrilldownFilter) => {
+    if (filter.period) {
+      setPeriod(filter.period);
+    }
+    onDrilldownToTransactions?.(filter);
+  };
 
   // Interactive Cashflow Timeline & What-If Simulator state
   const [timelineDays, setTimelineDays] = useState<30 | 90>(30);
@@ -56,6 +75,7 @@ export const AnalyticsView: React.FC = () => {
       if (trn.type !== chartType) continue;
       const acc = accMap.get(trn.accountId);
       const currency = acc?.currency ?? data.settings.currency;
+      const seenCatsForTx = new Set<string>();
 
       for (const part of getTransactionCategoryParts(trn)) {
         const val = convertAmount(part.amount, currency, data.settings.currency, data.exchangeRates);
@@ -70,7 +90,10 @@ export const AnalyticsView: React.FC = () => {
           count: 0,
         };
         entry.amount += val;
-        entry.count += 1;
+        if (!seenCatsForTx.has(id)) {
+          entry.count += 1;
+          seenCatsForTx.add(id);
+        }
         map.set(id, entry);
       }
     }
@@ -85,8 +108,16 @@ export const AnalyticsView: React.FC = () => {
   // 6 months cashflow + Net Worth progression anchored on the selected period and honoring startDayOfMonth
   const { monthlyTrend, netWorthTrend } = useMemo(() => {
     const accMap = new Map(data.accounts.map((a) => [a.id, a]));
-    const anchorYear = period.year;
-    const anchorMonth = period.mode === 'year' ? 11 : period.month;
+    const today = new Date();
+    const anchorYear = period.mode === 'all' ? today.getFullYear() : period.year;
+    const anchorMonth =
+      period.mode === 'all'
+        ? today.getMonth()
+        : period.mode === 'year'
+        ? period.year === today.getFullYear()
+          ? today.getMonth()
+          : 11
+        : period.month;
     const startDay = Math.min(Math.max(1, data.settings.startDayOfMonth || 1), 28);
 
     const months: {
@@ -197,8 +228,8 @@ export const AnalyticsView: React.FC = () => {
 
   // Daily spending heatmap for selected month
   const heatmapMonthLabel = useMemo(
-    () => formatPeriodLabel({ year: period.year, month: period.month, mode: 'month' }),
-    [period.year, period.month]
+    () => formatPeriodLabel({ year: period.year, month: period.month, mode: 'month' }, lang),
+    [period.year, period.month, lang]
   );
 
   const heatmapDays = useMemo(() => {
@@ -275,7 +306,7 @@ export const AnalyticsView: React.FC = () => {
       data.accounts,
       data.categories,
       data.settings.currency,
-      formatPeriodLabel(period),
+      formatPeriodLabel(period, lang),
       {
         exchangeRates: data.exchangeRates,
         hideBalance: data.settings.hideBalance,
@@ -429,40 +460,81 @@ export const AnalyticsView: React.FC = () => {
                 </div>
               </div>
 
+              {selectedCategoryId && onDrilldownToTransactions && (
+                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#5C3DF5]/8 border border-[#5C3DF5]/25 text-xs">
+                  <span className="font-medium text-[#09090A] dark:text-[#FAFAFC] truncate">
+                    {breakdown.find((b) => b.id === selectedCategoryId)?.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDrilldown({
+                        categoryId: selectedCategoryId === 'uncategorized' ? 'UNCATEGORIZED' : selectedCategoryId,
+                        type: chartType,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 font-bold text-[#5C3DF5] hover:underline shrink-0"
+                  >
+                    {isDe ? 'Buchungen anzeigen' : 'View transactions'}
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               <div className="divide-y divide-[#EBEBF0] dark:divide-[#242428]">
                 {breakdown.map((item) => {
                   const pct = totalAmount > 0 ? (item.amount / totalAmount) * 100 : 0;
                   const active = selectedCategoryId === item.id;
                   return (
-                    <button
+                    <div
                       key={item.id}
-                      type="button"
-                      onClick={() => setSelectedCategoryId((prev) => (prev === item.id ? null : item.id))}
-                      className={`w-full flex items-center justify-between gap-3 py-2.5 px-2 -mx-2 rounded-lg text-left transition-colors ${
+                      className={`flex items-center justify-between gap-2 py-2.5 px-2 -mx-2 rounded-lg transition-colors ${
                         active ? 'bg-[#EBEBF0]/70 dark:bg-[#1C1C1F]' : 'hover:bg-[#EBEBF0]/40 dark:hover:bg-[#1C1C1F]/60'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className="w-7 h-7 rounded-lg flex items-center justify-center text-white shrink-0"
-                          style={{ backgroundColor: item.color }}
-                        >
-                          <IvyIcon name={item.icon} className="w-3.5 h-3.5" />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-[#09090A] dark:text-[#FAFAFC] truncate">
-                            {item.name}
-                          </p>
-                          <p className="text-[11px] text-[#74747A]">
-                            {item.count} {isDe ? (item.count === 1 ? 'Buchung' : 'Buchungen') : item.count === 1 ? 'entry' : 'entries'} ·{' '}
-                            {pct.toFixed(1)}%
-                          </p>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCategoryId((prev) => (prev === item.id ? null : item.id))}
+                        className="flex-1 flex items-center justify-between gap-3 text-left min-w-0"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className="w-7 h-7 rounded-lg flex items-center justify-center text-white shrink-0"
+                            style={{ backgroundColor: item.color }}
+                          >
+                            <IvyIcon name={item.icon} className="w-3.5 h-3.5" />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-[#09090A] dark:text-[#FAFAFC] truncate">
+                              {item.name}
+                            </p>
+                            <p className="text-[11px] text-[#74747A]">
+                              {item.count} {isDe ? (item.count === 1 ? 'Buchung' : 'Buchungen') : item.count === 1 ? 'entry' : 'entries'} ·{' '}
+                              {pct.toFixed(1)}%
+                            </p>
+                          </div>
                         </div>
-                      </div>
-                      <span className="text-xs font-mono tabular-nums font-bold text-[#09090A] dark:text-[#FAFAFC]">
-                        {fmt(item.amount)}
-                      </span>
-                    </button>
+                        <span className="text-xs font-mono tabular-nums font-bold text-[#09090A] dark:text-[#FAFAFC]">
+                          {fmt(item.amount)}
+                        </span>
+                      </button>
+                      {onDrilldownToTransactions && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleDrilldown({
+                              categoryId: item.id === 'uncategorized' ? 'UNCATEGORIZED' : item.id,
+                              type: chartType,
+                            })
+                          }
+                          title={isDe ? `Buchungen für "${item.name}" öffnen` : `Open transactions for "${item.name}"`}
+                          aria-label={`${isDe ? 'Buchungen für' : 'Transactions for'} ${item.name}`}
+                          className="p-1.5 rounded-md text-[#74747A] hover:text-[#5C3DF5] hover:bg-[#5C3DF5]/10 transition-colors shrink-0"
+                        >
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -504,11 +576,44 @@ export const AnalyticsView: React.FC = () => {
                   }}
                   itemStyle={{ color: '#FAFAFC' }}
                 />
-                <Bar dataKey="income" name={t('income')} fill="#12B880" radius={[4, 4, 0, 0]} maxBarSize={28} />
-                <Bar dataKey="expense" name={t('expenses')} fill="#F53D3D" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                <Bar
+                  dataKey="income"
+                  name={t('income')}
+                  fill="#12B880"
+                  radius={[4, 4, 0, 0]}
+                  maxBarSize={28}
+                  className={onDrilldownToTransactions ? 'cursor-pointer' : undefined}
+                  onClick={(barData: { payload?: { year?: number; month?: number } }) => {
+                    const y = barData?.payload?.year;
+                    const m = barData?.payload?.month;
+                    if (typeof y === 'number' && typeof m === 'number') {
+                      handleDrilldown({ period: { year: y, month: m, mode: 'month' }, type: 'INCOME' });
+                    }
+                  }}
+                />
+                <Bar
+                  dataKey="expense"
+                  name={t('expenses')}
+                  fill="#F53D3D"
+                  radius={[4, 4, 0, 0]}
+                  maxBarSize={28}
+                  className={onDrilldownToTransactions ? 'cursor-pointer' : undefined}
+                  onClick={(barData: { payload?: { year?: number; month?: number } }) => {
+                    const y = barData?.payload?.year;
+                    const m = barData?.payload?.month;
+                    if (typeof y === 'number' && typeof m === 'number') {
+                      handleDrilldown({ period: { year: y, month: m, mode: 'month' }, type: 'EXPENSE' });
+                    }
+                  }}
+                />
               </BarChart>
             </ResponsiveContainer>
           </div>
+          {onDrilldownToTransactions && (
+            <p className="mt-2 text-[11px] text-[#74747A] text-right">
+              {isDe ? 'Tipp: Balken anklicken öffnet Monatsbuchungen' : 'Tip: Click any bar to inspect that month’s entries'}
+            </p>
+          )}
 
           <div className="mt-5 pt-4 border-t border-[#EBEBF0] dark:border-[#242428] grid grid-cols-3 gap-4 text-xs">
             <div>
@@ -777,16 +882,24 @@ export const AnalyticsView: React.FC = () => {
           </h2>
           <div className="divide-y divide-[#EBEBF0] dark:divide-[#242428] text-xs">
             {tagSummary.map((row) => (
-              <div key={row.tag} className="py-2.5 flex items-center justify-between gap-3">
+              <button
+                key={row.tag}
+                type="button"
+                onClick={() => handleDrilldown({ tag: row.tag })}
+                className="w-full py-2.5 px-2 -mx-2 rounded-lg flex items-center justify-between gap-3 text-left hover:bg-[#EBEBF0]/40 dark:hover:bg-[#1C1C1F]/60 transition-colors group"
+              >
                 <div className="flex items-center gap-2">
-                  <span className="font-mono font-bold text-[#5C3DF5]">#{row.tag}</span>
+                  <span className="font-mono font-bold text-[#5C3DF5] group-hover:underline">#{row.tag}</span>
                   <span className="text-[#74747A]">({row.count})</span>
                 </div>
-                <div className="flex items-center gap-4 font-mono tabular-nums font-semibold">
+                <div className="flex items-center gap-3 font-mono tabular-nums font-semibold">
                   {row.income > 0 && <span className="text-[#12B880]">+{fmt(row.income)}</span>}
                   {row.expense > 0 && <span className="text-[#09090A] dark:text-[#FAFAFC]">-{fmt(row.expense)}</span>}
+                  {onDrilldownToTransactions && (
+                    <ArrowUpRight className="w-3.5 h-3.5 text-[#74747A] group-hover:text-[#5C3DF5]" />
+                  )}
                 </div>
-              </div>
+              </button>
             ))}
           </div>
         </div>

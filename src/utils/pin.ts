@@ -175,24 +175,110 @@ export async function authenticateBiometricCredential(credentialId: string): Pro
     return false;
   }
   const challenge = crypto.getRandomValues(new Uint8Array(32));
+  const expectedChallenge = bytesToBase64Url(challenge);
   const credIdBytes = base64UrlToBytes(credentialId);
+  const rpId = window.location.hostname || undefined;
 
-  const assertion = await navigator.credentials.get({
+  const assertion = (await navigator.credentials.get({
     publicKey: {
       challenge,
-      rpId: window.location.hostname || undefined,
+      rpId,
       allowCredentials: [
         {
-          id: credIdBytes.buffer as ArrayBuffer,
+          id: credIdBytes.slice().buffer,
           type: 'public-key',
         },
       ],
       userVerification: 'required',
       timeout: 60000,
     },
-  });
+  })) as PublicKeyCredential | null;
 
-  return Boolean(assertion);
+  if (!assertion || !assertion.rawId || !assertion.response) {
+    return false;
+  }
+
+  const returnedId = bytesToBase64Url(new Uint8Array(assertion.rawId));
+  if (!timingSafeEqual(returnedId, credentialId)) {
+    return false;
+  }
+
+  const authResp = assertion.response as AuthenticatorAssertionResponse;
+  if (!authResp.clientDataJSON || !authResp.authenticatorData) {
+    return false;
+  }
+
+  try {
+    const clientData = JSON.parse(new TextDecoder().decode(authResp.clientDataJSON)) as {
+      type?: string;
+      challenge?: string;
+      origin?: string;
+    };
+    if (clientData.type !== 'webauthn.get') return false;
+    if (!clientData.challenge || !timingSafeEqual(clientData.challenge, expectedChallenge)) return false;
+    if (clientData.origin !== window.location.origin) return false;
+
+    const authData = new Uint8Array(authResp.authenticatorData);
+    if (authData.length < 37) return false;
+    const flags = authData[32];
+    const userPresent = (flags & 0x01) !== 0;
+    const userVerified = (flags & 0x04) !== 0;
+    if (!userPresent || !userVerified) return false;
+
+    if (rpId && typeof crypto !== 'undefined' && crypto.subtle) {
+      const expectedRpHash = new Uint8Array(
+        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rpId))
+      );
+      const actualRpHash = authData.slice(0, 32);
+      if (!timingSafeEqual(bytesToBase64Url(actualRpHash), bytesToBase64Url(expectedRpHash))) {
+        return false;
+      }
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const ALLOWED_RECEIPT_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/heic',
+  'image/heif',
+  'application/pdf',
+]);
+
+const SAFE_ATTACHMENT_DATA_URL_RE =
+  /^data:(?:image\/(?:jpeg|jpg|png|webp|gif|heic|heif)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i;
+
+export function isAllowedReceiptMimeType(mimeType: string | undefined | null): boolean {
+  if (!mimeType) return false;
+  return ALLOWED_RECEIPT_MIME_TYPES.has(mimeType.trim().toLowerCase());
+}
+
+export function isSafeAttachmentDataUrl(dataUrl: string | undefined | null): boolean {
+  if (typeof dataUrl !== 'string') return false;
+  const trimmed = dataUrl.trim();
+  if (!trimmed || trimmed.length > 8 * 1024 * 1024) return false;
+  return SAFE_ATTACHMENT_DATA_URL_RE.test(trimmed);
+}
+
+export function sanitizeTransactionAttachments<
+  T extends { id?: string; name?: string; mimeType?: string; size?: number; dataUrl?: string }
+>(attachments: T[] | undefined): T[] | undefined {
+  if (!Array.isArray(attachments) || attachments.length === 0) return undefined;
+  const clean = attachments.filter(
+    (att) =>
+      att &&
+      typeof att.name === 'string' &&
+      isAllowedReceiptMimeType(att.mimeType) &&
+      isSafeAttachmentDataUrl(att.dataUrl)
+  );
+  return clean.length > 0 ? clean : undefined;
 }
 
 export async function readReceiptFile(file: File): Promise<{
@@ -205,6 +291,11 @@ export async function readReceiptFile(file: File): Promise<{
     throw new Error('File too large (max 4 MB per receipt)');
   }
 
+  const normalizedMime = (file.type || '').trim().toLowerCase();
+  if (!isAllowedReceiptMimeType(normalizedMime)) {
+    throw new Error('Unsupported receipt format (only JPEG, PNG, WEBP, GIF, HEIC or PDF allowed)');
+  }
+
   const rawUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
@@ -213,7 +304,7 @@ export async function readReceiptFile(file: File): Promise<{
   });
 
   // Compress large raster images cleanly in browser so IndexedDB and E2EE vaults stay fast
-  if (file.type.startsWith('image/') && file.type !== 'image/svg+xml' && typeof Image !== 'undefined') {
+  if (normalizedMime.startsWith('image/') && typeof Image !== 'undefined') {
     try {
       const compressed = await new Promise<string>((resolve, reject) => {
         const img = new Image();
@@ -234,20 +325,26 @@ export async function readReceiptFile(file: File): Promise<{
         img.onerror = () => reject(new Error('Invalid image'));
         img.src = rawUrl;
       });
-      return {
-        name: file.name,
-        mimeType: 'image/jpeg',
-        size: compressed.length,
-        dataUrl: compressed,
-      };
+      if (isSafeAttachmentDataUrl(compressed)) {
+        return {
+          name: file.name,
+          mimeType: compressed.startsWith('data:image/jpeg;') ? 'image/jpeg' : normalizedMime,
+          size: compressed.length,
+          dataUrl: compressed,
+        };
+      }
     } catch {
-      // Fallback to raw data URL
+      // Fallback to validated raw data URL (e.g. HEIC on browsers without canvas HEIC decode)
     }
+  }
+
+  if (!isSafeAttachmentDataUrl(rawUrl)) {
+    throw new Error('Receipt file failed validation');
   }
 
   return {
     name: file.name,
-    mimeType: file.type || 'application/octet-stream',
+    mimeType: normalizedMime,
     size: file.size,
     dataUrl: rawUrl,
   };

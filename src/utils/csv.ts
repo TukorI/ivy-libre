@@ -57,8 +57,13 @@ export const IVY_CSV_COLUMNS = [
 ];
 
 function escapeCsvCell(val: string | number | undefined | null): string {
-  const s = val === undefined || val === null ? '' : String(val);
-  if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+  if (val === undefined || val === null) return '';
+  let s = String(val);
+  // Protect spreadsheets (Excel/Calc) from CSV formula injection while keeping real negative numbers intact
+  if (typeof val !== 'number' && /^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
+  if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
     return `"${s.replace(/"/g, '""')}"`;
   }
   return s;
@@ -113,33 +118,54 @@ export function exportTransactionsToCsv(
   return rows.join('\n');
 }
 
-function parseCsvLine(line: string, delimiter: string): string[] {
-  const result: string[] = [];
+function parseCsvRows(text: string, delimiter: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
   let current = '';
   let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
     if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
+      if (inQuotes && text[i + 1] === '"') {
         current += '"';
         i++;
       } else {
         inQuotes = !inQuotes;
       }
     } else if (ch === delimiter && !inQuotes) {
-      result.push(current.trim());
+      row.push(current.trim());
+      current = '';
+    } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      row.push(current.trim());
+      if (row.some((cell) => cell.length > 0)) {
+        rows.push(row);
+      }
+      row = [];
       current = '';
     } else {
       current += ch;
     }
   }
-  result.push(current.trim());
-  return result;
+  row.push(current.trim());
+  if (row.some((cell) => cell.length > 0)) {
+    rows.push(row);
+  }
+  return rows;
 }
 
 export function parseFlexibleAmount(raw: string): number {
-  let s = raw.replace(/\s+/g, '').replace(/[€$£¥CHF]/gi, '').trim();
+  let s = raw
+    .replace(/\u2212|\u2013|\u2014/g, '-')
+    .replace(/\s+/g, '')
+    .replace(/[€$£¥CHF]/gi, '')
+    .trim();
   if (!s) return NaN;
+  // Handle trailing minus from CAMT / Sparkasse exports (e.g. "45,00-")
+  if (s.endsWith('-') && !s.startsWith('-')) {
+    s = `-${s.slice(0, -1)}`;
+  }
   s = s.replace(/['’]/g, '');
   const hasComma = s.includes(',');
   const hasDot = s.includes('.');
@@ -209,8 +235,40 @@ export function importTransactionsFromCsv(
   baseCurrency: string,
   options: CsvImportOptions = {}
 ): CsvImportResult {
-  const lines = csvText.replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim().length > 0);
-  if (lines.length < 2) {
+  const cleaned = csvText.replace(/^\uFEFF/, '');
+  const probeLines = cleaned.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (probeLines.length < 2) {
+    return {
+      transactions: [],
+      newAccounts: [],
+      newCategories: [],
+      duplicateCount: 0,
+      autoCategorizedCount: 0,
+      detectedTransfersCount: 0,
+      failedRows: 0,
+      detectedPreset: options.preset ?? 'generic',
+      headers: [],
+    };
+  }
+
+  let probeHeaderIdx = 0;
+  for (let i = 0; i < Math.min(20, probeLines.length - 1); i++) {
+    const low = probeLines[i].toLowerCase();
+    if (
+      (low.includes('betrag') && (low.includes('buchung') || low.includes('verwendungszweck') || low.includes('partnername'))) ||
+      (low.includes('amount') && (low.includes('date') || low.includes('title') || low.includes('description'))) ||
+      (low.includes('gutschrift') && (low.includes('lastschrift') || low.includes('belastung'))) ||
+      (low.includes('avisierungstext') || low.includes('partner-iban'))
+    ) {
+      probeHeaderIdx = i;
+      break;
+    }
+  }
+
+  const probeHeaderLine = probeLines[probeHeaderIdx];
+  const delimiter = probeHeaderLine.split(';').length > probeHeaderLine.split(',').length ? ';' : ',';
+  const parsedRows = parseCsvRows(cleaned, delimiter);
+  if (parsedRows.length < 2) {
     return {
       transactions: [],
       newAccounts: [],
@@ -225,8 +283,8 @@ export function importTransactionsFromCsv(
   }
 
   let headerRowIdx = 0;
-  for (let i = 0; i < Math.min(20, lines.length - 1); i++) {
-    const low = lines[i].toLowerCase();
+  for (let i = 0; i < Math.min(20, parsedRows.length - 1); i++) {
+    const low = parsedRows[i].join(' ').toLowerCase();
     if (
       (low.includes('betrag') && (low.includes('buchung') || low.includes('verwendungszweck') || low.includes('partnername'))) ||
       (low.includes('amount') && (low.includes('date') || low.includes('title') || low.includes('description'))) ||
@@ -238,9 +296,7 @@ export function importTransactionsFromCsv(
     }
   }
 
-  const headerLine = lines[headerRowIdx];
-  const delimiter = headerLine.split(';').length > headerLine.split(',').length ? ';' : ',';
-  const rawHeaders = parseCsvLine(headerLine, delimiter);
+  const rawHeaders = parsedRows[headerRowIdx];
   const headers = rawHeaders.map((h) => h.toLowerCase());
 
   let detectedPreset: CsvPresetId = options.preset && options.preset !== 'auto' ? options.preset : 'generic';
@@ -266,8 +322,16 @@ export function importTransactionsFromCsv(
     return -1;
   };
 
+  const findTitleCol = (...candidates: string[]) => {
+    for (const c of candidates) {
+      const idx = headers.findIndex((h) => (h === c || h.includes(c)) && !/\b(iban|bic|blz|kontonummer)\b/i.test(h));
+      if (idx >= 0) return idx;
+    }
+    return -1;
+  };
+
   const dateIdx = findCol('booking date', 'buchungsdatum', 'buchungstag', 'buchung', 'valutadatum', 'abschluss', 'completed date', 'started date', 'date', 'datum');
-  const titleIdx = findCol('title', 'partnername', 'auftraggeber', 'zahlungsempfänger', 'begünstigter', 'payee', 'empfänger', 'partner', 'avisierungstext', 'description', 'name');
+  const titleIdx = findTitleCol('title', 'partnername', 'auftraggeber', 'zahlungsempfänger', 'begünstigter', 'payee', 'empfänger', 'avisierungstext', 'description', 'name', 'partner');
   const descIdx = findCol('verwendungszweck', 'payment reference', 'buchungstext', 'text', 'mitteilung', 'zahlungsreferenz', 'kundenreferenz', 'description', 'memo', 'note');
   const catIdx = findCol('category', 'kategorie');
   const tagsIdx = findCol('tags');
@@ -350,9 +414,9 @@ export function importTransactionsFromCsv(
   let detectedTransfersCount = 0;
   let failedRows = 0;
 
-  for (let i = headerRowIdx + 1; i < lines.length; i++) {
+  for (let i = headerRowIdx + 1; i < parsedRows.length; i++) {
     try {
-      const cols = parseCsvLine(lines[i], delimiter);
+      const cols = parsedRows[i];
       let rawAmt = amtIdx >= 0 ? parseFlexibleAmount(cols[amtIdx] ?? '') : NaN;
       if (!Number.isFinite(rawAmt) && (debitIdx >= 0 || creditIdx >= 0)) {
         const dAmt = debitIdx >= 0 ? parseFlexibleAmount(cols[debitIdx] ?? '') : NaN;

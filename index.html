@@ -3,14 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Ivy Libre — Kostenloses & Tracking-freies Haushaltsbuch (DE / AT / CH)</title>
+    <title>Ivy Libre — Kostenloses Haushaltsbuch (DE / AT / CH)</title>
     <meta
       name="description"
-      content="Kostenloses, quelloffenes und 100% tracking-freies Haushaltsbuch für Deutschland, Österreich und die Schweiz. Offline-fähig, Bank-CSV-Import (ING, DKB, Sparkasse, George, PostFinance, UBS), Offline-OCR & GiroCode/Swiss-QR-Scanner, Budget-Rollover & verschlüsselter WebDAV-Sync."
+      content="Kostenloses, tracking-freies Haushaltsbuch für DE, AT & CH: Offline-PWA, Bank-CSV-Import, GiroCode/Beleg-OCR, Budgets & E2EE-Sync. 100 % lokal im Browser."
     />
     <meta
       name="keywords"
-      content="haushaltsbuch, finanzen app, geld verwalten, budgetplaner, sparziele, open source, offline haushaltsbuch, de at ch, sparkasse, ing, dkb, erste bank george, raiffeisen, postfinance, ubs, n26, revolut, kassenbon scanner, ocr belege, girocode, swiss qr, kostenloses haushaltsbuch"
+      content="haushaltsbuch, kostenloses haushaltsbuch, offline haushaltsbuch, budgetplaner, ausgaben tracker, finanzen app ohne abo, sparziele, open source, bank csv import, ing dkb sparkasse george postfinance ubs, girocode scanner, swiss qr, kassenbon ocr, webdav sync"
     />
     <meta name="author" content="Ivy Libre FOSS" />
     <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
@@ -23,26 +23,34 @@
     <link rel="alternate" href="https://ivylibre.app/" hreflang="de-CH" />
     <link rel="alternate" href="https://ivylibre.app/" hreflang="x-default" />
 
-    <!-- OpenGraph / Social Share Cards -->
+    <!-- OpenGraph / Social & Ad Share Cards -->
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://ivylibre.app/" />
-    <meta property="og:title" content="Ivy Libre — Kostenloses & Tracking-freies Haushaltsbuch (DE / AT / CH)" />
+    <meta property="og:title" content="Ivy Libre — Kostenloses Haushaltsbuch (DE / AT / CH)" />
     <meta
       property="og:description"
-      content="Haushaltsbuch ohne Abo und ohne Tracking. Bank-CSV-Import für ING, DKB, Sparkasse, George, Raiffeisen, PostFinance, UBS, N26. 100% lokal im Browser."
+      content="Kostenloses, tracking-freies Haushaltsbuch für DE, AT & CH: Offline-PWA, Bank-CSV-Import, GiroCode/Beleg-OCR, Budgets & E2EE-Sync. 100 % lokal im Browser."
     />
     <meta property="og:site_name" content="Ivy Libre" />
-    <meta property="og:image" content="/ivy_libre_icon.jpg" />
+    <meta property="og:image" content="/og-preview.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Ivy Libre — Kostenloses & tracking-freies Offline-Haushaltsbuch für DE, AT & CH" />
     <meta property="og:locale" content="de_DE" />
+    <meta property="og:locale:alternate" content="de_AT" />
+    <meta property="og:locale:alternate" content="de_CH" />
+    <meta property="og:locale:alternate" content="en_US" />
 
     <!-- Twitter / X Cards -->
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Ivy Libre — Tracking-freies Haushaltsbuch" />
+    <meta name="twitter:title" content="Ivy Libre — Kostenloses Haushaltsbuch (DE / AT / CH)" />
     <meta
       name="twitter:description"
-      content="Kostenloses Haushaltsbuch für DE, AT und CH. 100 % lokal im Browser gespeichert, ohne Abo und ohne fremde Server."
+      content="Kostenloses, tracking-freies Haushaltsbuch für DE, AT & CH: Offline-PWA, Bank-CSV-Import, GiroCode/Beleg-OCR, Budgets & E2EE-Sync. 100 % lokal im Browser."
     />
-    <meta name="twitter:image" content="/ivy_libre_icon.jpg" />
+    <meta name="twitter:image" content="/og-preview.jpg" />
+    <meta name="twitter:image:alt" content="Ivy Libre — Kostenloses Haushaltsbuch Vorschau" />
 
     <!-- PWA & Mobile Settings -->
     <meta name="theme-color" content="#5C3DF5" />
@@ -54,17 +62,27 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
     <link rel="icon" type="image/jpeg" href="/ivy_libre_icon.jpg" />
 
-    <!-- Schema.org Structured Data (SoftwareApplication + FAQ) -->
+    <!-- Schema.org Structured Data (WebApplication + FAQPage) -->
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
-      "@type": "SoftwareApplication",
+      "@type": ["WebApplication", "SoftwareApplication"],
       "name": "Ivy Libre",
       "url": "https://ivylibre.app/",
+      "image": "/og-preview.jpg",
       "operatingSystem": "All, Web, iOS, Android",
       "applicationCategory": "FinanceApplication",
-      "browser": "Requires HTML5, LocalStorage, IndexedDB",
-      "description": "Kostenloses, tracking-freies Haushaltsbuch für Deutschland, Österreich und die Schweiz. Offline-fähig, Bank-CSV-Import, Offline-OCR & GiroCode/Swiss-QR-Scanner und Budgetierung.",
+      "browserRequirements": "Requires HTML5, IndexedDB, LocalStorage",
+      "softwareVersion": "1.0.0",
+      "inLanguage": ["de", "en"],
+      "description": "Kostenloses, tracking-freies Haushaltsbuch für DE, AT & CH: Offline-PWA, Bank-CSV-Import, GiroCode/Beleg-OCR, Budgets & E2EE-Sync. 100 % lokal im Browser.",
+      "featureList": [
+        "Offline-fähige PWA mit lokaler AES-256-GCM Verschlüsselung",
+        "Bank-CSV-Import für ING, DKB, Sparkasse, Erste Bank George, PostFinance, UBS, N26 & Revolut",
+        "Offline Beleg-OCR sowie GiroCode (EPC-QR) & Swiss-QR Scanner",
+        "Budgets mit Monats-Rollover, Spartöpfe & Cashflow-Simulator",
+        "Ende-zu-Ende-verschlüsselter WebDAV-Sync & DACH-Steuerpaket-Export"
+      ],
       "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
@@ -109,6 +127,21 @@
   </head>
   <body class="bg-[#FAFAFC] text-[#09090A] dark:bg-[#09090A] dark:text-[#FAFAFC] antialiased selection:bg-[#5C3DF5]/20">
     <div id="root"></div>
+    <noscript>
+      <main style="max-width:720px;margin:48px auto;padding:0 20px;font-family:sans-serif;line-height:1.6;">
+        <h1>Ivy Libre — Kostenloses &amp; tracking-freies Haushaltsbuch (DE / AT / CH)</h1>
+        <p>
+          Verwalte Konten, Ausgaben, Budgets, Spartöpfe und wiederkehrende Zahlungen vollständig offline und ohne Cloud-Zwang direkt in deinem Browser.
+        </p>
+        <ul>
+          <li>100 % kostenlos, Open Source (GPL-3.0) und frei von Trackern</li>
+          <li>Bank-CSV-Import für ING, DKB, Sparkasse, Erste Bank George, PostFinance, UBS, N26 &amp; Revolut</li>
+          <li>Offline Beleg-OCR, GiroCode (EPC-QR) &amp; Swiss-QR Scanner</li>
+          <li>Budgets mit Rollover, Cashflow-Simulator &amp; verschlüsselter WebDAV-Sync</li>
+        </ul>
+        <p>Bitte aktiviere JavaScript in deinem Browser, um Ivy Libre zu starten.</p>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

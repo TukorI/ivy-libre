@@ -19,7 +19,7 @@ export const MonthlyWrapUpModal: React.FC<MonthlyWrapUpModalProps> = ({ open, on
   const stats = computePeriodStats(periodTransactions, data.accounts, data.settings.currency, data.exchangeRates);
   const hasActivity = periodTransactions.length > 0;
   const savingsRate = stats.income > 0 ? Math.round(((stats.income - stats.expense) / stats.income) * 100) : 0;
-  const periodLabel = formatPeriodLabel(period);
+  const periodLabel = formatPeriodLabel(period, lang);
 
   const fmtOpts = {
     showDecimals: data.features.showDecimalNumber,

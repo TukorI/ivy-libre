@@ -2,21 +2,25 @@ import { describe, expect, it } from 'vitest';
 import { createDemoData, createSeedData } from '../../data/seed';
 import {
   advanceDate,
+  computeBalanceAdjustment,
   computeBudgetSpent,
   computeBudgetWithRollover,
   computeCashflowForecast,
   computeCashflowTimeline,
+  computeLoanTotals,
   detectSpendingAnomalies,
   evaluateMathExpression,
+  getInitialActivePeriod,
   getPlannedStatus,
 } from '../math';
-import { importTransactionsFromCsv } from '../csv';
-import { decryptVault, encryptVault } from '../crypto';
-import { computeSyncDiffSummary, mergeWalletData } from '../webdav';
-import { hashPin, verifyPin } from '../pin';
+import { exportTransactionsToCsv, importTransactionsFromCsv, parseFlexibleAmount } from '../csv';
+import { decryptVault, encryptVault, sanitizeWalletForPortableVault } from '../crypto';
+import { computeSyncDiffSummary, isValidHttpUrl, joinWebDavUrl, mergeWalletData } from '../webdav';
+import { hashPin, isAllowedReceiptMimeType, isSafeAttachmentDataUrl, sanitizeTransactionAttachments, verifyPin } from '../pin';
+import { isSafeRegexPattern, matchCategoryRule } from '../rules';
 import { detectSubscriptions } from '../subscriptions';
 import { parseQuickAddInput } from '../quickAdd';
-import { parseEpcQrPayload, parseSwissQrPayload } from '../receiptParser';
+import { getOcrCacheStatus, parseEpcQrPayload, parseSwissQrPayload } from '../receiptParser';
 import { buildFinancialReportHtml } from '../pdf';
 
 describe('Ivy Libre Core Finance & Security Logic', () => {
@@ -233,18 +237,41 @@ describe('Ivy Libre Core Finance & Security Logic', () => {
     expect(chResult.autoCategorizedCount).toBe(2);
   });
 
-  it('encrypts and decrypts wallet vaults with AES-256-GCM and rejects wrong passphrase', async () => {
+  it('encrypts and decrypts wallet vaults with AES-256-GCM v2 AAD, rejects tampered metadata/KDF bounds, and strips device secrets', async () => {
     const seed = createSeedData();
-    const cipher = await encryptVault(seed, 'super-secret-passphrase');
+    seed.settings.pinHash = 'deadbeef';
+    seed.settings.pinSalt = 'cafebabe';
+    seed.settings.webauthnCredentialId = 'cred-123';
+    seed.settings.localEncryptionEnabled = true;
+
+    const portable = sanitizeWalletForPortableVault(seed);
+    expect(portable.settings.pinHash).toBeUndefined();
+    expect(portable.settings.pinSalt).toBeUndefined();
+    expect(portable.settings.webauthnCredentialId).toBeUndefined();
+    expect(portable.settings.localEncryptionEnabled).toBeUndefined();
+
+    const cipher = await encryptVault(portable, 'super-secret-passphrase');
     const decrypted = await decryptVault(cipher, 'super-secret-passphrase');
 
     expect(decrypted.data.accounts.length).toBe(seed.accounts.length);
     await expect(decryptVault(cipher, 'wrong-password')).rejects.toThrow();
+
+    // Tampering with AAD-bound envelope metadata (updatedAt) must fail GCM authentication
+    const env = JSON.parse(cipher);
+    expect(env.v).toBe(2);
+    const tamperedUpdatedAt = JSON.stringify({ ...env, updatedAt: '2099-01-01T00:00:00.000Z' });
+    await expect(decryptVault(tamperedUpdatedAt, 'super-secret-passphrase')).rejects.toThrow();
+
+    // KDF downgrade attack (iter < 100,000) must be rejected immediately
+    const downgradedKdf = JSON.stringify({ ...env, iter: 1 });
+    await expect(decryptVault(downgradedKdf, 'super-secret-passphrase')).rejects.toThrow();
   });
 
-  it('computes remote sync diff summary and merges without losing unique records', () => {
+  it('computes remote sync diff summary and resolves collisions using newest updatedAt without losing unique records', () => {
     const local = createSeedData();
     const remote = createSeedData();
+    local.updatedAt = '2025-05-01T10:00:00.000Z';
+    remote.updatedAt = '2025-05-02T10:00:00.000Z';
     const mockAcc = {
       id: 'acc-1',
       name: 'Checking',
@@ -254,8 +281,8 @@ describe('Ivy Libre Core Finance & Security Logic', () => {
       includeInBalance: true,
       orderNum: 0,
     };
-    local.accounts = [mockAcc];
-    remote.accounts = [mockAcc];
+    local.accounts = [{ ...mockAcc, name: 'Old Local Name' }];
+    remote.accounts = [{ ...mockAcc, name: 'Newer Remote Name' }];
     remote.transactions = [
       ...remote.transactions,
       {
@@ -273,10 +300,15 @@ describe('Ivy Libre Core Finance & Security Logic', () => {
 
     const merged = mergeWalletData(local, remote);
     expect(merged.transactions.some((t) => t.id === 'remote-only-tx')).toBe(true);
+    expect(merged.accounts.find((a) => a.id === 'acc-1')?.name).toBe('Newer Remote Name');
   });
 
-  it('evaluates arithmetic expressions safely', () => {
+  it('evaluates arithmetic expressions safely including thousands separators', () => {
     expect(evaluateMathExpression('45 + 12.5 * 2')).toBe(70);
+    expect(evaluateMathExpression('1.250,50 + 49,50')).toBe(1300);
+    expect(evaluateMathExpression("1'250.50 * 2")).toBe(2501);
+    expect(evaluateMathExpression('1,250.25 + 0.75')).toBe(1251);
+    expect(evaluateMathExpression('1.000.000 / 2')).toBe(500000);
     expect(evaluateMathExpression('100 / 0')).toBeNull();
   });
 
@@ -537,4 +569,418 @@ describe('Ivy Libre Core Finance & Security Logic', () => {
     expect(summary.monthlyTotal).toBeCloseTo(26.98, 2);
     expect(summary.annualTotal).toBeCloseTo(323.76, 2);
   });
+
+  it('resolves initial active period for custom startDayOfMonth including January wrap-around', () => {
+    // Payday on the 25th: Jan 10 belongs to the Dec cycle (month 11 of previous year)
+    const janEarly = getInitialActivePeriod(25, new Date(2025, 0, 10, 12, 0));
+    expect(janEarly).toEqual({ year: 2024, month: 11, mode: 'month' });
+
+    // On or after the 25th: Jan 25 belongs to January cycle
+    const janOnStart = getInitialActivePeriod(25, new Date(2025, 0, 25, 9, 0));
+    expect(janOnStart).toEqual({ year: 2025, month: 0, mode: 'month' });
+  });
+
+  it('grants rollover after a 0-spend previous cycle when wallet has prior history and zeros dailyAllowance for past cycles', () => {
+    const seed = createSeedData();
+    const acc = {
+      id: 'acc-1',
+      name: 'Giro',
+      currency: 'EUR',
+      color: '#5C3DF5',
+      icon: 'landmark',
+      includeInBalance: true,
+      orderNum: 0,
+    };
+    const budget = {
+      id: 'b-travel',
+      name: 'Reisen',
+      amount: 300,
+      categoryIds: ['cat-travel'],
+      accountIds: [],
+      orderId: 0,
+      rolloverEnabled: true,
+      warnThresholdPct: 80,
+    };
+    // Prior wallet activity in Feb (different category) proves the wallet existed during March (0 travel spend)
+    const febTx = {
+      id: 'tx-feb',
+      type: 'EXPENSE' as const,
+      accountId: 'acc-1',
+      categoryId: 'cat-food',
+      amount: 50,
+      title: 'Bäcker',
+      dateTime: new Date(2024, 1, 10, 12, 0).toISOString(),
+    };
+    const aprTx = {
+      id: 'tx-apr',
+      type: 'EXPENSE' as const,
+      accountId: 'acc-1',
+      categoryId: 'cat-travel',
+      amount: 100,
+      title: 'Bahn',
+      dateTime: new Date(2024, 3, 5, 12, 0).toISOString(),
+    };
+
+    const summary = computeBudgetWithRollover({
+      budget,
+      allTransactions: [febTx, aprTx],
+      periodTransactions: [aprTx],
+      period: { year: 2024, month: 3, mode: 'month' }, // past cycle (April 2024)
+      startDayOfMonth: 1,
+      accounts: [acc],
+      baseCurrency: 'EUR',
+      exchangeRates: seed.exchangeRates,
+    });
+
+    expect(summary.rolloverAdded).toBe(300);
+    expect(summary.effectiveLimit).toBe(600);
+    expect(summary.dailyAllowance).toBe(0);
+  });
+
+  it('converts cross-currency loan payments accurately into loan currency', () => {
+    const seed = createSeedData();
+    const chfAcc = {
+      id: 'acc-chf',
+      name: 'CHF Konto',
+      currency: 'CHF',
+      color: '#12B880',
+      icon: 'landmark',
+      includeInBalance: true,
+      orderNum: 0,
+    };
+    const eurAcc = {
+      id: 'acc-eur',
+      name: 'EUR Giro',
+      currency: 'EUR',
+      color: '#5C3DF5',
+      icon: 'landmark',
+      includeInBalance: true,
+      orderNum: 1,
+    };
+    const loan = {
+      id: 'loan-chf',
+      name: 'Privatkredit CHF',
+      amount: 1000,
+      type: 'BORROW' as const,
+      color: '#5C3DF5',
+      icon: 'handshake',
+      orderNum: 0,
+      accountId: 'acc-chf',
+    };
+    const records = [
+      {
+        id: 'lr-1',
+        loanId: 'loan-chf',
+        amount: 100, // EUR payment toward CHF loan
+        dateTime: new Date().toISOString(),
+        loanRecordType: 'DECREASE' as const,
+        interest: false,
+        accountId: 'acc-eur',
+      },
+    ];
+    const totals = computeLoanTotals(loan, records, [chfAcc, eurAcc], 'EUR', seed.exchangeRates);
+    expect(totals.paid).toBeCloseTo(94.5, 1); // 100 EUR -> 94.5 CHF via seed EUR->CHF rate
+    expect(totals.remaining).toBeCloseTo(905.5, 1);
+  });
+
+  it('excludes includeInBalance=false accounts from cashflow forecast and timeline and uses local dateKey', () => {
+    const seed = createSeedData();
+    const activeAcc = {
+      id: 'acc-active',
+      name: 'Giro',
+      currency: 'EUR',
+      color: '#5C3DF5',
+      icon: 'landmark',
+      includeInBalance: true,
+      orderNum: 0,
+    };
+    const excludedAcc = {
+      id: 'acc-excluded',
+      name: 'Depot',
+      currency: 'EUR',
+      color: '#12B880',
+      icon: 'landmark',
+      includeInBalance: false,
+      orderNum: 1,
+    };
+    const todayIso = new Date().toISOString();
+    const forecast = computeCashflowForecast({
+      accounts: [activeAcc, excludedAcc],
+      transactions: [
+        { id: 't1', type: 'INCOME', accountId: 'acc-active', amount: 1000, dateTime: todayIso },
+        { id: 't2', type: 'INCOME', accountId: 'acc-excluded', amount: 5000, dateTime: todayIso },
+      ],
+      savingGoals: [
+        { savedAmount: 200, accountId: 'acc-active' },
+        { savedAmount: 900, accountId: 'acc-excluded' },
+      ],
+      plannedRules: [
+        {
+          id: 'p1',
+          startDate: todayIso,
+          intervalN: 1,
+          intervalType: 'MONTH',
+          oneTime: true,
+          type: 'EXPENSE',
+          accountId: 'acc-excluded',
+          amount: 400,
+          title: 'Depot Sparplan',
+        },
+      ],
+      baseCurrency: 'EUR',
+      exchangeRates: seed.exchangeRates,
+      startDayOfMonth: 1,
+    });
+
+    expect(forecast.totalBalance).toBe(1000);
+    expect(forecast.reservedInGoals).toBe(200);
+    expect(forecast.pendingPlannedExpenses).toBe(0);
+    expect(forecast.safeToSpendNoIncome).toBe(800);
+
+    const timeline = computeCashflowTimeline({
+      accounts: [activeAcc, excludedAcc],
+      transactions: [
+        { id: 't1', type: 'INCOME', accountId: 'acc-active', amount: 1000, dateTime: todayIso },
+        { id: 't2', type: 'INCOME', accountId: 'acc-excluded', amount: 5000, dateTime: todayIso },
+      ],
+      savingGoals: [{ savedAmount: 200, accountId: 'acc-active' }],
+      plannedRules: [],
+      baseCurrency: 'EUR',
+      exchangeRates: seed.exchangeRates,
+      days: 3,
+    });
+    const now = new Date();
+    const expectedTodayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    expect(timeline.points[0].dateKey).toBe(expectedTodayKey);
+    expect(timeline.points[0].balance).toBe(1000);
+  });
+
+  it('parses Quick-Add German thousands separators and keyword-based income without leading plus', () => {
+    const demo = createDemoData();
+
+    const salary = parseQuickAddInput('2800 Gehalt', demo.accounts, demo.categories, demo.categoryRules);
+    expect(salary).not.toBeNull();
+    expect(salary?.type).toBe('INCOME');
+    expect(salary?.amount).toBe(2800);
+
+    const bigBuy = parseQuickAddInput('1.250,50 REWE #essen', demo.accounts, demo.categories, demo.categoryRules);
+    expect(bigBuy).not.toBeNull();
+    expect(bigBuy?.type).toBe('EXPENSE');
+    expect(bigBuy?.amount).toBeCloseTo(1250.5, 2);
+  });
+
+  it('hardens CSV export against formula injection and parses multiline/CAMT/trailing-minus CSV rows', () => {
+    const seed = createSeedData();
+    const acc = {
+      id: 'acc-1',
+      name: 'Giro',
+      currency: 'EUR',
+      color: '#5C3DF5',
+      icon: 'landmark',
+      includeInBalance: true,
+      orderNum: 0,
+    };
+
+    const csvOut = exportTransactionsToCsv(
+      [
+        {
+          id: 'csv-sec-1',
+          type: 'EXPENSE',
+          accountId: 'acc-1',
+          amount: 42.5,
+          title: '=SUM(A1:A5)',
+          description: '+cmd|calc',
+          dateTime: '2025-05-01T12:00:00.000Z',
+        },
+      ],
+      [acc],
+      seed.categories
+    );
+    expect(csvOut).toContain("'=SUM(A1:A5)");
+    expect(csvOut).toContain("'+cmd|calc");
+
+    expect(parseFlexibleAmount('45,00-')).toBeCloseTo(-45, 2);
+    expect(parseFlexibleAmount('−12,50 €')).toBeCloseTo(-12.5, 2);
+
+    const multilineCsv = [
+      'Buchungstag;Begünstigter/Zahlungspflichtiger;Kontonummer/IBAN;Verwendungszweck;Betrag',
+      '05.05.2025;REWE Filiale;DE89370400440532013000;"Einkauf\nObst & Gemüse";45,00-',
+    ].join('\n');
+    const parsed = importTransactionsFromCsv(multilineCsv, [acc], seed.categories, 'EUR', {
+      preset: 'auto',
+      targetAccountId: 'acc-1',
+    });
+    expect(parsed.transactions).toHaveLength(1);
+    expect(parsed.transactions[0].type).toBe('EXPENSE');
+    expect(parsed.transactions[0].amount).toBeCloseTo(45, 2);
+    expect(parsed.transactions[0].title).toBe('REWE Filiale');
+    expect(parsed.transactions[0].description).toContain('Obst & Gemüse');
+  });
+
+  it('validates WebDAV URLs and avoids duplicating .ivye2ee filenames', () => {
+    expect(isValidHttpUrl('https://cloud.example.com/remote.php/dav/files/user/')).toBe(true);
+    expect(isValidHttpUrl('javascript:alert(1)')).toBe(false);
+    expect(
+      joinWebDavUrl('https://cloud.example.com/dav/ivy-libre-vault.ivye2ee', 'ivy-libre-vault.ivye2ee')
+    ).toBe('https://cloud.example.com/dav/ivy-libre-vault.ivye2ee');
+    expect(
+      joinWebDavUrl('https://cloud.example.com/dav/', 'ivy-libre-vault.ivye2ee')
+    ).toBe('https://cloud.example.com/dav/ivy-libre-vault.ivye2ee');
+  });
+
+  it('computes exact balance adjustment entries and reports offline QR/OCR readiness', async () => {
+    expect(computeBalanceAdjustment(420.15, 500.0)).toEqual({
+      diff: 79.85,
+      type: 'INCOME',
+      amount: 79.85,
+    });
+    expect(computeBalanceAdjustment(500.0, 450.25)).toEqual({
+      diff: -49.75,
+      type: 'EXPENSE',
+      amount: 49.75,
+    });
+    expect(computeBalanceAdjustment(100, 100.002)).toEqual({
+      diff: 0,
+      type: null,
+      amount: 0,
+    });
+
+    const status = await getOcrCacheStatus();
+    expect(status.qrReady).toBe(true);
+    expect(typeof status.ocrModelCached).toBe('boolean');
+  });
+
+  it('rejects unsafe SVG/HTML/script attachments while keeping validated raster & PDF receipts', () => {
+    expect(isAllowedReceiptMimeType('image/png')).toBe(true);
+    expect(isAllowedReceiptMimeType('application/pdf')).toBe(true);
+    expect(isAllowedReceiptMimeType('image/svg+xml')).toBe(false);
+    expect(isAllowedReceiptMimeType('text/html')).toBe(false);
+
+    const validPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const unsafeSvg = 'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9ImFsZXJ0KDEpIj48L3N2Zz4=';
+    const jsUri = 'javascript:alert(1)';
+
+    expect(isSafeAttachmentDataUrl(validPng)).toBe(true);
+    expect(isSafeAttachmentDataUrl(unsafeSvg)).toBe(false);
+    expect(isSafeAttachmentDataUrl(jsUri)).toBe(false);
+
+    const sanitized = sanitizeTransactionAttachments([
+      { id: '1', name: 'receipt.png', mimeType: 'image/png', size: 120, dataUrl: validPng },
+      { id: '2', name: 'evil.svg', mimeType: 'image/svg+xml', size: 64, dataUrl: unsafeSvg },
+      { id: '3', name: 'spoof.png', mimeType: 'image/png', size: 32, dataUrl: jsUri },
+    ]);
+    expect(sanitized).toHaveLength(1);
+    expect(sanitized?.[0].id).toBe('1');
+  });
+
+  it('blocks WebDAV path traversal segments and sanitizes merged remote attachments & negative amounts', () => {
+    expect(
+      joinWebDavUrl('https://cloud.example.com/dav/', '../../secret.ivye2ee')
+    ).toBe('https://cloud.example.com/dav/secret.ivye2ee');
+
+    const local = createSeedData();
+    const remote = createSeedData();
+    remote.updatedAt = '2099-01-01T00:00:00.000Z';
+    remote.transactions = [
+      {
+        id: 'remote-bad-tx',
+        type: 'EXPENSE',
+        accountId: local.accounts[0]?.id ?? 'acc-1',
+        amount: -450,
+        title: 'Tampered Entry',
+        dateTime: '2026-01-10T10:00:00.000Z',
+        attachments: [
+          {
+            id: 'bad-att',
+            name: 'payload.svg',
+            mimeType: 'image/svg+xml',
+            size: 50,
+            dataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+          },
+        ],
+      },
+    ];
+    remote.budgets = [
+      {
+        id: 'remote-bad-budget',
+        name: 'Tampered Budget',
+        amount: -100,
+        categoryIds: [],
+        accountIds: [],
+        orderId: 0,
+      },
+    ];
+
+    const merged = mergeWalletData(local, remote);
+    const tx = merged.transactions.find((t) => t.id === 'remote-bad-tx');
+    const budget = merged.budgets.find((b) => b.id === 'remote-bad-budget');
+    expect(tx?.amount).toBe(0);
+    expect(tx?.attachments).toBeUndefined();
+    expect(budget?.amount).toBe(0);
+  });
+
+  it('blocks ReDoS-prone regex patterns in category rules while preserving valid patterns', () => {
+    expect(isSafeRegexPattern('(a+)+$')).toBe(false);
+    expect(isSafeRegexPattern('a++')).toBe(false);
+    expect(isSafeRegexPattern('rewe|edeka|aldi')).toBe(true);
+    expect(isSafeRegexPattern('a'.repeat(121))).toBe(false);
+
+    const matched = matchCategoryRule('REWE Markt 42', undefined, 'EXPENSE', [
+      {
+        id: 'bad-rule',
+        pattern: '(a+)+$',
+        matchMode: 'regex',
+        transactionType: 'EXPENSE',
+        categoryId: 'cat-bad',
+        enabled: true,
+      },
+      {
+        id: 'good-rule',
+        pattern: 'rewe|edeka',
+        matchMode: 'regex',
+        transactionType: 'EXPENSE',
+        categoryId: 'cat-food',
+        enabled: true,
+      },
+    ]);
+    expect(matched?.id).toBe('good-rule');
+  });
+
+  it('embeds strict CSP meta tag and escapes HTML payloads in printable financial reports', () => {
+    const seed = createSeedData();
+    const html = buildFinancialReportHtml(
+      [
+        {
+          id: 'xss-tx',
+          type: 'EXPENSE',
+          accountId: seed.accounts[0]?.id ?? 'acc-1',
+          amount: 12.34,
+          title: '<img src=x onerror=alert(1)>',
+          description: '<script>alert(2)</script>',
+          dateTime: '2026-02-01T12:00:00.000Z',
+        },
+      ],
+      seed.accounts,
+      seed.categories,
+      'EUR',
+      'Feb 2026 <script>'
+    );
+    expect(html).toContain(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';"/>`);
+    expect(html).not.toContain('<script>alert(2)</script>');
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+  });
+
+  it('advances dates accurately across WEEK, MONTH, and YEAR subscription cadences', () => {
+    const weekly = advanceDate('2026-01-31T10:00:00.000Z', 1, 'WEEK');
+    expect(weekly.slice(0, 10)).toBe('2026-02-07');
+
+    const monthlyEnd = new Date(advanceDate('2026-01-31T10:00:00.000Z', 1, 'MONTH'));
+    expect(monthlyEnd.getMonth()).toBe(1); // February, never skips into March
+
+    const yearly = new Date(advanceDate('2026-03-15T10:00:00.000Z', 1, 'YEAR'));
+    expect(yearly.getFullYear()).toBe(2027);
+    expect(yearly.getMonth()).toBe(2);
+  });
 });
+
+

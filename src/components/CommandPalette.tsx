@@ -21,6 +21,7 @@ import {
 import type { AppScreen, Transaction, TransactionType } from '../types';
 import { useWallet } from '../store/useWalletStore';
 import { formatMoney, formatShortDate } from '../utils/format';
+import { convertAmount } from '../utils/math';
 import { parseQuickAddInput } from '../utils/quickAdd';
 
 interface CommandPaletteProps {
@@ -142,6 +143,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       const sign = quickAddParsed.type === 'INCOME' ? '+' : quickAddParsed.type === 'EXPENSE' ? '-' : '⇄ ';
       const formattedAmt = formatMoney(quickAddParsed.amount, fromAcc?.currency ?? data.settings.currency, {
         showDecimals: data.features.showDecimalNumber,
+        lang,
       });
       const metaParts = [
         fromAcc?.name,
@@ -149,6 +151,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         cat?.name,
         quickAddParsed.tags.length > 0 ? quickAddParsed.tags.map((tg) => `#${tg}`).join(' ') : undefined,
       ].filter(Boolean);
+
+      const convertedToAmount =
+        quickAddParsed.type === 'TRANSFER' && fromAcc && toAcc && fromAcc.currency !== toAcc.currency
+          ? Math.round(
+              convertAmount(quickAddParsed.amount, fromAcc.currency, toAcc.currency, data.exchangeRates) * 100
+            ) / 100
+          : quickAddParsed.amount;
 
       list.push({
         id: 'quick-add-action',
@@ -161,7 +170,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             type: quickAddParsed.type,
             accountId: quickAddParsed.accountId!,
             toAccountId: quickAddParsed.toAccountId,
-            toAmount: quickAddParsed.type === 'TRANSFER' ? quickAddParsed.amount : undefined,
+            toAmount: quickAddParsed.type === 'TRANSFER' ? convertedToAmount : undefined,
             amount: quickAddParsed.amount,
             categoryId: quickAddParsed.categoryId,
             title: quickAddParsed.title,
@@ -186,10 +195,23 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         const acc = accMap.get(t.accountId);
         return {
           id: `tx-${t.id}`,
-          label: t.title || (t.type === 'INCOME' ? 'Income' : 'Expense'),
-          hint: `${formatShortDate(t.dateTime)} · ${formatMoney(t.amount, acc?.currency ?? data.settings.currency, {
+          label:
+            t.title ||
+            (t.type === 'INCOME'
+              ? lang === 'de'
+                ? 'Einnahme'
+                : 'Income'
+              : t.type === 'TRANSFER'
+              ? lang === 'de'
+                ? 'Umbuchung'
+                : 'Transfer'
+              : lang === 'de'
+              ? 'Ausgabe'
+              : 'Expense'),
+          hint: `${formatShortDate(t.dateTime, lang)} · ${formatMoney(t.amount, acc?.currency ?? data.settings.currency, {
             showDecimals: data.features.showDecimalNumber,
             hideBalance: data.settings.hideBalance,
+            lang,
           })}`,
           icon: ListOrdered,
           onRun: () => {
@@ -205,6 +227,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     baseItems,
     query,
     data.transactions,
+    data.exchangeRates,
     data.settings.currency,
     data.settings.hideBalance,
     data.features.showDecimalNumber,

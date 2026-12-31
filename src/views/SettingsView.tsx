@@ -11,11 +11,15 @@ import {
   Fingerprint,
   KeyRound,
   FlaskConical,
+  ScanLine,
+  CloudDownload,
+  CheckCircle2,
 } from 'lucide-react';
 import { COMMON_CURRENCIES, type FeatureFlags, type IvyWalletData, type ThemeMode } from '../types';
 import { useWallet } from '../store/useWalletStore';
 import { downloadFile, exportTransactionsToCsv } from '../utils/csv';
-import { hashPin, isWebAuthnPlatformAvailable, registerBiometricCredential } from '../utils/pin';
+import { isWebAuthnPlatformAvailable, registerBiometricCredential } from '../utils/pin';
+import { getOcrCacheStatus, prewarmLocalReceiptOcr, type OcrCacheStatus } from '../utils/receiptParser';
 import { BankCsvImportModal } from '../components/BankCsvImportModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { useT } from '../i18n/translations';
@@ -104,6 +108,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
     exitDemoMode,
     enableLocalEncryption,
     disableLocalEncryption,
+    updatePin,
+    removePin,
     clearAllData,
     notify,
   } = useWallet();
@@ -111,6 +117,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
   const isDe = lang === 'de';
 
   const [csvModalOpen, setCsvModalOpen] = useState(false);
+  const [currentPin, setCurrentPin] = useState('');
   const [newPin, setNewPin] = useState('');
   const [savingPin, setSavingPin] = useState(false);
   const [vaultPinConfirm, setVaultPinConfirm] = useState('');
@@ -118,6 +125,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
   const [webauthnSupported, setWebauthnSupported] = useState(false);
   const [enrollingBio, setEnrollingBio] = useState(false);
   const [supportUrlDraft, setSupportUrlDraft] = useState(data.settings.supportUrl ?? '');
+  const [ocrStatus, setOcrStatus] = useState<OcrCacheStatus | null>(null);
+  const [prewarmingOcr, setPrewarmingOcr] = useState(false);
+  const [ocrPrewarmPct, setOcrPrewarmPct] = useState(0);
   const jsonInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -126,7 +136,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
 
   useEffect(() => {
     isWebAuthnPlatformAvailable().then(setWebauthnSupported).catch(() => setWebauthnSupported(false));
+    getOcrCacheStatus().then(setOcrStatus).catch(() => {});
   }, []);
+
+  const handlePrewarmOcr = async () => {
+    setPrewarmingOcr(true);
+    setOcrPrewarmPct(0);
+    try {
+      await prewarmLocalReceiptOcr((pct) => setOcrPrewarmPct(pct));
+      const updated = await getOcrCacheStatus();
+      setOcrStatus(updated);
+      notify(
+        isDe
+          ? 'Offline-OCR Sprachmodell (DE/EN) ist jetzt dauerhaft im Cache'
+          : 'Offline OCR language model (DE/EN) cached successfully',
+        'success'
+      );
+    } catch {
+      notify(
+        isDe
+          ? 'Sprachmodell konnte nicht geladen werden (Internetverbindung prüfen)'
+          : 'Could not download OCR model (check your connection)',
+        'error'
+      );
+    } finally {
+      setPrewarmingOcr(false);
+    }
+  };
 
   const hasPin = Boolean(data.settings.pinHash && data.settings.pinSalt);
   const hasBiometrics = Boolean(data.settings.webauthnCredentialId);
@@ -139,32 +175,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
       notify(isDe ? 'PIN muss 4 bis 8 Ziffern lang sein' : 'PIN must be 4 to 8 digits', 'error');
       return;
     }
+    if (hasPin && currentPin.replace(/\D/g, '').length < 4) {
+      notify(isDe ? 'Bitte aktuellen PIN zur Bestätigung eingeben' : 'Please enter your current PIN to confirm', 'error');
+      return;
+    }
     setSavingPin(true);
     try {
-      const { hash, salt, algorithm } = await hashPin(cleaned);
-      updateSettings({ pinHash: hash, pinSalt: salt, pinAlgorithm: algorithm });
-      setNewPin('');
-      notify(isDe ? 'Lokaler PIN-Schutz aktiviert' : 'Local PIN protection enabled', 'success');
+      const ok = await updatePin(cleaned, hasPin ? currentPin : undefined);
+      if (ok) {
+        setNewPin('');
+        setCurrentPin('');
+      }
     } finally {
       setSavingPin(false);
     }
   };
 
   const handleRemovePin = async () => {
-    if (localEncrypted) {
-      await disableLocalEncryption();
-    }
-    updateSettings({
-      pinHash: undefined,
-      pinSalt: undefined,
-      pinAlgorithm: undefined,
-      webauthnCredentialId: undefined,
-      webauthnLabel: undefined,
-      autoLockOnBlur: false,
-      autoLockMinutes: 0,
-      localEncryptionEnabled: false,
-    });
-    notify(isDe ? 'Lokale PIN-Sperre entfernt' : 'Local PIN lock removed', 'info');
+    await removePin();
+    setCurrentPin('');
+    setNewPin('');
   };
 
   const handleEnrollBiometrics = async () => {
@@ -250,8 +280,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
   };
 
   const handleExportBackup = () => {
+    if (isDemoMode) {
+      notify(
+        isDe
+          ? 'In der Demo-Sandbox deaktiviert — beende erst die Demo, um dein echtes Backup zu exportieren.'
+          : 'Disabled in Demo Sandbox — exit Demo first to export your real backup.',
+        'error'
+      );
+      return;
+    }
+    const {
+      pinHash: _ph,
+      pinSalt: _ps,
+      pinAlgorithm: _pa,
+      webauthnCredentialId: _wc,
+      webauthnLabel: _wl,
+      localEncryptionEnabled: _le,
+      autoLockOnBlur: _ab,
+      autoLockMinutes: _am,
+      ...portableSettings
+    } = data.settings;
+    const sanitizedBackup: IvyWalletData = {
+      ...data,
+      settings: portableSettings,
+    };
     downloadFile(
-      JSON.stringify(data, null, 2),
+      JSON.stringify(sanitizedBackup, null, 2),
       `ivy-libre-backup-${new Date().toISOString().slice(0, 10)}.json`,
       'application/json'
     );
@@ -262,6 +316,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (isDemoMode) {
+      notify(
+        isDe ? 'Bitte erst die Demo-Sandbox beenden, bevor ein Backup importiert wird.' : 'Exit Demo Sandbox before importing a backup.',
+        'error'
+      );
+      return;
+    }
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as IvyWalletData;
@@ -462,15 +523,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
               {isDe ? 'Sicherheit, Biometrie & Lokale Verschlüsselung' : 'Security, Biometrics & Local Encryption'}
             </h2>
           </div>
-          {hasPin && (
+          {hasPin && !isDemoMode && (
             <span className="text-[11px] font-semibold text-[#12B880]">
               {isDe ? 'PIN aktiv' : 'PIN active'}
             </span>
           )}
         </div>
 
+        {isDemoMode ? (
+          <div className="p-3.5 rounded-xl border border-[#F57A3D]/40 bg-[#F57A3D]/8 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <p className="text-[#74747A]">
+              {isDe
+                ? 'In der Demo-Sandbox sind PIN, Biometrie und lokale Tresor-Verschlüsselung pausiert, damit deine echten Sicherheitseinstellungen unberührt bleiben.'
+                : 'PIN, biometrics, and local vault encryption are paused in Demo Sandbox so your real security settings remain untouched.'}
+            </p>
+            <button
+              type="button"
+              onClick={exitDemoMode}
+              className="px-3 py-1.5 rounded-lg font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC] whitespace-nowrap self-start sm:self-auto"
+            >
+              {isDe ? 'Demo beenden' : 'Exit Demo'}
+            </button>
+          </div>
+        ) : (
+          <>
         {/* PIN Setup */}
         <form onSubmit={handleSetPin} className="flex flex-wrap items-end gap-3">
+          {hasPin && (
+            <div className="flex-1 min-w-[160px]">
+              <label className="block text-xs font-medium text-[#74747A] mb-1.5">
+                {isDe ? 'Aktueller PIN' : 'Current PIN'}
+              </label>
+              <input
+                type="password"
+                inputMode="numeric"
+                value={currentPin}
+                onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                placeholder="••••"
+                className="w-full px-3 py-2 rounded-lg border border-[#EBEBF0] dark:border-[#2A2A2E] bg-[#FAFAFC] dark:bg-[#09090A] text-sm font-mono tracking-widest"
+              />
+            </div>
+          )}
           <div className="flex-1 min-w-[180px]">
             <label className="block text-xs font-medium text-[#74747A] mb-1.5">
               {hasPin
@@ -492,7 +585,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
           </div>
           <button
             type="submit"
-            disabled={savingPin || newPin.length < 4}
+            disabled={savingPin || newPin.length < 4 || (hasPin && currentPin.length < 4)}
             className="px-4 py-2 rounded-lg text-xs font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC] disabled:opacity-40"
           >
             {hasPin ? (isDe ? 'PIN ändern' : 'Update PIN') : isDe ? 'PIN aktivieren' : 'Enable PIN'}
@@ -574,11 +667,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
                   <p className="text-[#74747A]">
                     {localEncrypted
                       ? isDe
-                        ? 'Aktiv: Alle Daten liegen verschlüsselt in IndexedDB (kein Klartext im localStorage).'
-                        : 'Active: All records are stored encrypted in IndexedDB (no plaintext in localStorage).'
+                        ? 'Aktiv: Alle Daten liegen verschlüsselt in IndexedDB (kein Klartext im localStorage). Für maximalen Schutz empfiehlt sich eine 6–8-stellige PIN.'
+                        : 'Active: All records are stored encrypted in IndexedDB (no plaintext in localStorage). A 6–8 digit PIN is recommended for strong protection.'
                       : isDe
-                      ? 'Verschlüsselt deine lokalen Browser-Daten zusätzlich mit deinem PIN, damit niemand im Browser-Speicher mitlesen kann.'
-                      : 'Encrypts your local browser storage with your PIN so no plaintext remains in localStorage or IndexedDB.'}
+                      ? 'Verschlüsselt deine lokalen Browser-Daten zusätzlich mit deinem PIN, damit kein Klartext in IndexedDB/localStorage liegt (Tipp: 6–8 Ziffern nutzen).'
+                      : 'Encrypts your local browser storage with your PIN so no plaintext remains in localStorage or IndexedDB (6–8 digits recommended).'}
                   </p>
                 </div>
               </div>
@@ -661,6 +754,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
             </div>
           )}
         </div>
+          </>
+        )}
       </section>
 
       {/* Feature Flags */}
@@ -688,6 +783,88 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
         </div>
       </section>
 
+      {/* Offline Receipt Scanner & QR Status */}
+      <section className="surface-card rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] p-5 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ScanLine className="w-4 h-4 text-[#12B880]" />
+            <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">
+              {isDe ? 'Offline-Belegscanner & QR-Cache' : 'Offline Receipt Scanner & QR Cache'}
+            </h2>
+          </div>
+          <span
+            className={`text-[11px] font-semibold ${
+              ocrStatus?.ocrModelCached ? 'text-[#12B880]' : 'text-[#74747A]'
+            }`}
+          >
+            {ocrStatus?.ocrModelCached
+              ? isDe
+                ? 'Voll offline bereit'
+                : 'Fully offline ready'
+              : isDe
+              ? 'QR bereit · OCR online abrufbar'
+              : 'QR ready · OCR uncached'}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div className="p-3 rounded-lg bg-[#FAFAFC] dark:bg-[#09090A] border border-[#EBEBF0] dark:border-[#242428] flex items-start gap-2">
+            <CheckCircle2 className="w-4 h-4 text-[#12B880] shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold text-[#09090A] dark:text-[#FAFAFC]">
+                {isDe ? 'GiroCode (EPC-QR) & Swiss QR-Bill' : 'GiroCode (EPC-QR) & Swiss QR-Bill'}
+              </p>
+              <p className="text-[#74747A] mt-0.5">
+                {isDe
+                  ? 'Fest in die App integriert — funktioniert immer zu 100 % offline.'
+                  : 'Bundled locally with the app — always works 100% offline.'}
+              </p>
+            </div>
+          </div>
+          <div className="p-3 rounded-lg bg-[#FAFAFC] dark:bg-[#09090A] border border-[#EBEBF0] dark:border-[#242428] flex items-start gap-2">
+            <CheckCircle2
+              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                ocrStatus?.ocrModelCached ? 'text-[#12B880]' : 'text-[#74747A]'
+              }`}
+            />
+            <div>
+              <p className="font-semibold text-[#09090A] dark:text-[#FAFAFC]">
+                {isDe ? 'Beleg-Texterkennung (Tesseract DE+EN)' : 'Receipt Text OCR (Tesseract DE+EN)'}
+              </p>
+              <p className="text-[#74747A] mt-0.5">
+                {ocrStatus?.ocrModelCached
+                  ? isDe
+                    ? 'Sprachmodell ist lokal im PWA-Cache gespeichert (funktioniert auch im Flugmodus).'
+                    : 'Language model is cached locally in your PWA storage (works offline).'
+                  : isDe
+                  ? 'Einmaliges Vorabladen (~10 MB) speichert die Texterkennung dauerhaft offline.'
+                  : 'Pre-downloading (~10 MB) stores receipt OCR locally for offline use.'}
+              </p>
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            type="button"
+            disabled={prewarmingOcr}
+            onClick={() => void handlePrewarmOcr()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#5C3DF5] text-white hover:bg-[#4D33CC] disabled:opacity-50"
+          >
+            <CloudDownload className="w-3.5 h-3.5" />
+            {prewarmingOcr
+              ? isDe
+                ? `Lade OCR-Modell… ${ocrPrewarmPct}%`
+                : `Downloading OCR model… ${ocrPrewarmPct}%`
+              : ocrStatus?.ocrModelCached
+              ? isDe
+                ? 'Offline-OCR-Cache aktualisieren / prüfen'
+                : 'Refresh / Verify Offline OCR Cache'
+              : isDe
+              ? 'Offline-OCR (DE/EN) jetzt vorab laden'
+              : 'Pre-download Offline OCR (DE/EN)'}
+          </button>
+        </div>
+      </section>
+
       {/* Import / Export / Backup */}
       <section className="surface-card rounded-xl border border-[#EBEBF0] dark:border-[#242428] bg-white dark:bg-[#141416] p-5 space-y-4">
         <h2 className="text-sm font-bold text-[#09090A] dark:text-[#FAFAFC]">
@@ -712,16 +889,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
           </button>
           <button
             type="button"
+            disabled={isDemoMode}
             onClick={handleExportBackup}
-            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F]"
+            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F] disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Download className="w-4 h-4" />
             {isDe ? 'Komplett-Backup herunterladen (JSON)' : 'Download Full Backup (JSON)'}
           </button>
           <button
             type="button"
+            disabled={isDemoMode}
             onClick={() => jsonInputRef.current?.click()}
-            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F]"
+            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold border border-[#EBEBF0] dark:border-[#2A2A2E] hover:bg-[#EBEBF0]/50 dark:hover:bg-[#1C1C1F] disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Upload className="w-4 h-4" />
             {isDe ? 'Backup wiederherstellen (JSON)' : 'Restore Backup (JSON)'}
@@ -755,14 +934,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenOnboarding }) 
               ? 'Demo-Sandbox testen'
               : 'Try Demo Sandbox'}
           </button>
-          <button
-            type="button"
-            onClick={clearAllData}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-[#F53D3D] border border-[#F53D3D]/30 hover:bg-[#F53D3D]/10"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            {isDe ? 'Alle lokalen Daten löschen' : 'Clear All Local Data'}
-          </button>
+          {!isDemoMode && (
+            <button
+              type="button"
+              onClick={clearAllData}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-[#F53D3D] border border-[#F53D3D]/30 hover:bg-[#F53D3D]/10"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {isDe ? 'Alle lokalen Daten löschen' : 'Clear All Local Data'}
+            </button>
+          )}
         </div>
       </section>
 

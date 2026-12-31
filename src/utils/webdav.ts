@@ -1,8 +1,22 @@
 import type { IvyWalletData } from '../types';
+import { sanitizeTransactionAttachments } from './pin';
 
-function joinWebDavUrl(baseUrl: string, filename: string): string {
+export function isValidHttpUrl(url: string): boolean {
+  return /^https?:\/\/.+/i.test(url.trim());
+}
+
+export function joinWebDavUrl(baseUrl: string, filename: string): string {
   const cleanBase = baseUrl.trim().replace(/\/+$/, '');
-  const cleanFile = filename.trim().replace(/^\/+/, '') || 'ivy-libre-vault.ivye2ee';
+  const safeSegments = filename
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .split('/')
+    .filter((seg) => seg && seg !== '.' && seg !== '..');
+  const cleanFile = safeSegments.join('/') || 'ivy-libre-vault.ivye2ee';
+  if (/\.ivye2ee$/i.test(cleanBase) || cleanBase.toLowerCase().endsWith(`/${cleanFile.toLowerCase()}`)) {
+    return cleanBase;
+  }
   return `${cleanBase}/${cleanFile}`;
 }
 
@@ -21,6 +35,9 @@ export async function testWebDavConnection(
 ): Promise<{ ok: boolean; message: string }> {
   const url = baseUrl.trim();
   if (!url) return { ok: false, message: 'Please enter a WebDAV / Nextcloud URL.' };
+  if (!isValidHttpUrl(url)) {
+    return { ok: false, message: 'WebDAV URL must start with https:// or http://' };
+  }
   try {
     const res = await fetch(url, {
       method: 'OPTIONS',
@@ -49,6 +66,9 @@ export async function uploadEncryptedWebDav(params: {
   filename: string;
   encryptedPayload: string;
 }): Promise<void> {
+  if (!isValidHttpUrl(params.baseUrl)) {
+    throw new Error('WebDAV URL must start with https:// or http://');
+  }
   const target = joinWebDavUrl(params.baseUrl, params.filename);
   const res = await fetch(target, {
     method: 'PUT',
@@ -69,6 +89,9 @@ export async function downloadEncryptedWebDav(params: {
   password: string;
   filename: string;
 }): Promise<string> {
+  if (!isValidHttpUrl(params.baseUrl)) {
+    throw new Error('WebDAV URL must start with https:// or http://');
+  }
   const target = joinWebDavUrl(params.baseUrl, params.filename);
   const res = await fetch(target, {
     method: 'GET',
@@ -83,31 +106,77 @@ export async function downloadEncryptedWebDav(params: {
   return res.text();
 }
 
-function mergeById<T extends { id: string }>(local: T[], remote: T[]): T[] {
+function mergeById<T extends { id: string }>(local: T[], remote: T[], preferRemote = false): T[] {
   const map = new Map<string, T>();
-  for (const item of remote) map.set(item.id, item);
-  for (const item of local) map.set(item.id, item);
+  if (preferRemote) {
+    for (const item of local) map.set(item.id, item);
+    for (const item of remote) map.set(item.id, item);
+  } else {
+    for (const item of remote) map.set(item.id, item);
+    for (const item of local) map.set(item.id, item);
+  }
   return Array.from(map.values());
 }
 
 export function mergeWalletData(local: IvyWalletData, remote: IvyWalletData): IvyWalletData {
+  const localTs = local.updatedAt ? new Date(local.updatedAt).getTime() : 0;
+  const remoteTs = remote.updatedAt ? new Date(remote.updatedAt).getTime() : 0;
+  const preferRemote = Number.isFinite(remoteTs) && Number.isFinite(localTs) && remoteTs > localTs;
+
   const exchangeMap = new Map<string, IvyWalletData['exchangeRates'][number]>();
-  for (const r of remote.exchangeRates ?? []) exchangeMap.set(`${r.baseCurrency}:${r.currency}`, r);
-  for (const r of local.exchangeRates ?? []) exchangeMap.set(`${r.baseCurrency}:${r.currency}`, r);
+  const applyRates = (rates: IvyWalletData['exchangeRates']) => {
+    for (const r of rates ?? []) {
+      const base = r.baseCurrency.toUpperCase();
+      const cur = r.currency.toUpperCase();
+      exchangeMap.set(`${base}:${cur}`, { ...r, baseCurrency: base, currency: cur });
+    }
+  };
+  if (preferRemote) {
+    applyRates(local.exchangeRates);
+    applyRates(remote.exchangeRates);
+  } else {
+    applyRates(remote.exchangeRates);
+    applyRates(local.exchangeRates);
+  }
+
+  const mergedTransactions = mergeById(local.transactions, remote.transactions ?? [], preferRemote)
+    .map((t) => ({
+      ...t,
+      amount: Math.max(0, Number(t.amount) || 0),
+      toAmount: t.toAmount !== undefined ? Math.max(0, Number(t.toAmount) || 0) : undefined,
+      attachments: sanitizeTransactionAttachments(t.attachments),
+    }))
+    .sort((a, b) => new Date(b.dateTime).getTime() - new Date(a.dateTime).getTime());
 
   return {
     ...local,
-    accounts: mergeById(local.accounts, remote.accounts ?? []),
-    categories: mergeById(local.categories, remote.categories ?? []),
-    transactions: mergeById(local.transactions, remote.transactions ?? []).sort(
-      (a, b) => new Date(b.dateTime).getTime() - new Date(a.dateTime).getTime()
+    accounts: mergeById(local.accounts, remote.accounts ?? [], preferRemote),
+    categories: mergeById(local.categories, remote.categories ?? [], preferRemote),
+    transactions: mergedTransactions,
+    budgets: mergeById(local.budgets, remote.budgets ?? [], preferRemote).map((b) => ({
+      ...b,
+      amount: Math.max(0, Number(b.amount) || 0),
+    })),
+    savingGoals: mergeById(local.savingGoals ?? [], remote.savingGoals ?? [], preferRemote).map((g) => ({
+      ...g,
+      targetAmount: Math.max(0, Number(g.targetAmount) || 0),
+      savedAmount: Math.max(0, Number(g.savedAmount) || 0),
+    })),
+    categoryRules: mergeById(local.categoryRules ?? [], remote.categoryRules ?? [], preferRemote),
+    loans: mergeById(local.loans ?? [], remote.loans ?? [], preferRemote).map((l) => ({
+      ...l,
+      amount: Math.max(0, Number(l.amount) || 0),
+    })),
+    loanRecords: mergeById(local.loanRecords ?? [], remote.loanRecords ?? [], preferRemote).map((r) => ({
+      ...r,
+      amount: Math.max(0, Number(r.amount) || 0),
+    })),
+    plannedPaymentRules: mergeById(local.plannedPaymentRules ?? [], remote.plannedPaymentRules ?? [], preferRemote).map(
+      (p) => ({
+        ...p,
+        amount: Math.max(0, Number(p.amount) || 0),
+      })
     ),
-    budgets: mergeById(local.budgets, remote.budgets ?? []),
-    savingGoals: mergeById(local.savingGoals ?? [], remote.savingGoals ?? []),
-    categoryRules: mergeById(local.categoryRules ?? [], remote.categoryRules ?? []),
-    loans: mergeById(local.loans ?? [], remote.loans ?? []),
-    loanRecords: mergeById(local.loanRecords ?? [], remote.loanRecords ?? []),
-    plannedPaymentRules: mergeById(local.plannedPaymentRules ?? [], remote.plannedPaymentRules ?? []),
     exchangeRates: Array.from(exchangeMap.values()),
   };
 }
@@ -117,6 +186,9 @@ export interface SyncDiffSummary {
   newAccounts: number;
   newCategories: number;
   newSavingGoals: number;
+  newBudgets: number;
+  newLoans: number;
+  newPlannedRules: number;
   totalRemoteTransactions: number;
 }
 
@@ -125,12 +197,18 @@ export function computeSyncDiffSummary(local: IvyWalletData, remote: IvyWalletDa
   const localAccIds = new Set(local.accounts.map((a) => a.id));
   const localCatIds = new Set(local.categories.map((c) => c.id));
   const localGoalIds = new Set((local.savingGoals ?? []).map((g) => g.id));
+  const localBudgetIds = new Set((local.budgets ?? []).map((b) => b.id));
+  const localLoanIds = new Set((local.loans ?? []).map((l) => l.id));
+  const localPlannedIds = new Set((local.plannedPaymentRules ?? []).map((p) => p.id));
 
   return {
     newTransactions: (remote.transactions ?? []).filter((t) => !localTxIds.has(t.id)).length,
     newAccounts: (remote.accounts ?? []).filter((a) => !localAccIds.has(a.id)).length,
     newCategories: (remote.categories ?? []).filter((c) => !localCatIds.has(c.id)).length,
     newSavingGoals: (remote.savingGoals ?? []).filter((g) => !localGoalIds.has(g.id)).length,
+    newBudgets: (remote.budgets ?? []).filter((b) => !localBudgetIds.has(b.id)).length,
+    newLoans: (remote.loans ?? []).filter((l) => !localLoanIds.has(l.id)).length,
+    newPlannedRules: (remote.plannedPaymentRules ?? []).filter((p) => !localPlannedIds.has(p.id)).length,
     totalRemoteTransactions: (remote.transactions ?? []).length,
   };
 }

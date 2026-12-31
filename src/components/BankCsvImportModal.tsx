@@ -223,10 +223,12 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({ open, on
                       <div className="min-w-0">
                         <p className="font-semibold truncate text-[#09090A] dark:text-[#FAFAFC] flex items-center gap-1.5">
                           {t.type === 'TRANSFER' && <ArrowLeftRight className="w-3 h-3 text-[#5C3DF5] shrink-0" />}
-                          <span className="truncate">{t.title || 'Imported entry'}</span>
+                          <span className="truncate">
+                            {t.title || (lang === 'de' ? 'Importierte Buchung' : 'Imported entry')}
+                          </span>
                         </p>
                         <p className="text-[11px] text-[#74747A]">
-                          {formatShortDate(t.dateTime)} · {acc?.name ?? 'Account'}
+                          {formatShortDate(t.dateTime, lang)} · {acc?.name ?? (lang === 'de' ? 'Konto' : 'Account')}
                           {t.type === 'TRANSFER'
                             ? ` → ${accMap.get(t.toAccountId ?? '')?.name ?? ''}`
                             : cat
@@ -248,6 +250,7 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({ open, on
                         {t.type === 'INCOME' ? '+' : t.type === 'EXPENSE' ? '-' : ''}
                         {formatMoney(t.amount, acc?.currency ?? data.settings.currency, {
                           showDecimals: data.features.showDecimalNumber,
+                          lang,
                         })}
                       </span>
                     </div>

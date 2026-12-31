@@ -60,6 +60,15 @@ export function getPreviousPeriod(period: TimePeriod): TimePeriod {
   return { month: d.getMonth(), year: d.getFullYear(), mode: period.mode };
 }
 
+export function getInitialActivePeriod(startDayOfMonth = 1, now = new Date()): TimePeriod {
+  const day = Math.min(Math.max(1, startDayOfMonth || 1), 28);
+  if (now.getDate() < day) {
+    const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    return { month: prev.getMonth(), year: prev.getFullYear(), mode: 'month' };
+  }
+  return { month: now.getMonth(), year: now.getFullYear(), mode: 'month' };
+}
+
 export function computeAccountBalance(accountId: string, transactions: Transaction[]): number {
   let balance = 0;
   for (const t of transactions) {
@@ -77,6 +86,21 @@ export function computeAccountBalance(accountId: string, transactions: Transacti
     }
   }
   return balance;
+}
+
+export function computeBalanceAdjustment(
+  currentBalance: number,
+  actualBalance: number
+): { diff: number; type: 'INCOME' | 'EXPENSE' | null; amount: number } {
+  const diff = Math.round((actualBalance - currentBalance) * 100) / 100;
+  if (!Number.isFinite(diff) || Math.abs(diff) < 0.01) {
+    return { diff: 0, type: null, amount: 0 };
+  }
+  return {
+    diff,
+    type: diff > 0 ? 'INCOME' : 'EXPENSE',
+    amount: Math.round(Math.abs(diff) * 100) / 100,
+  };
 }
 
 export function computeWalletBalance(
@@ -189,8 +213,14 @@ export function computeBudgetWithRollover(params: {
   let rolloverAdded = 0;
   if (budget.rolloverEnabled && period.mode === 'month') {
     const prevPeriod = getPreviousPeriod(period);
+    const day = Math.min(Math.max(1, startDayOfMonth || 1), 28);
+    const currentCycleStart = new Date(period.year, period.month, day, 0, 0, 0, 0);
     const prevTxs = allTransactions.filter((t) => isTransactionInPeriod(t, prevPeriod, startDayOfMonth));
-    if (prevTxs.length > 0) {
+    const hasHistoryBeforeCurrentCycle = allTransactions.some((t) => {
+      const dt = new Date(t.dateTime);
+      return !Number.isNaN(dt.getTime()) && dt < currentCycleStart;
+    });
+    if (prevTxs.length > 0 || hasHistoryBeforeCurrentCycle) {
       const prevSpent = computeBudgetSpent(budget, prevTxs, accounts, baseCurrency, exchangeRates);
       rolloverAdded = Math.max(0, Math.round((budget.amount - prevSpent) * 100) / 100);
     }
@@ -202,13 +232,18 @@ export function computeBudgetWithRollover(params: {
   const warnThreshold = budget.warnThresholdPct ?? 80;
   const status: 'ok' | 'warning' | 'over' = pct > 100 ? 'over' : pct >= warnThreshold ? 'warning' : 'ok';
 
-  // Compute remaining days in current monthly cycle for daily allowance
+  // Compute remaining days accurately for current, past, and future monthly cycles
   const now = new Date();
   const day = Math.min(Math.max(1, startDayOfMonth || 1), 28);
+  const cycleStart = new Date(period.year, period.month, day, 0, 0, 0, 0);
   const cycleEnd = new Date(period.year, period.month + 1, day, 0, 0, 0, 0);
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  const daysLeft = Math.max(1, Math.ceil((cycleEnd.getTime() - todayStart.getTime()) / (1000 * 60 * 60 * 24)));
-  const dailyAllowance = remaining > 0 ? remaining / daysLeft : 0;
+  let dailyAllowance = 0;
+  if (period.mode === 'month' && remaining > 0 && cycleEnd > todayStart) {
+    const effectiveStart = cycleStart > todayStart ? cycleStart : todayStart;
+    const daysLeft = Math.max(1, Math.ceil((cycleEnd.getTime() - effectiveStart.getTime()) / (1000 * 60 * 60 * 24)));
+    dailyAllowance = remaining / daysLeft;
+  }
 
   return { spent, rolloverAdded, effectiveLimit, remaining, pct, status, dailyAllowance };
 }
@@ -219,25 +254,39 @@ export function determineBudgetType(categoriesCount: number): string {
   return `Multi-Category (${categoriesCount})`;
 }
 
-export function computeLoanTotals(loan: Loan, records: LoanRecord[]): {
+export function computeLoanTotals(
+  loan: Loan,
+  records: LoanRecord[],
+  accounts: Account[] = [],
+  fallbackCurrency = 'EUR',
+  exchangeRates: ExchangeRate[] = []
+): {
   principal: number;
   paid: number;
   remaining: number;
   interestPaid: number;
   progress: number;
 } {
+  const accMap = new Map(accounts.map((a) => [a.id, a]));
+  const loanCurrency = (loan.accountId ? accMap.get(loan.accountId)?.currency : undefined) ?? fallbackCurrency;
   const loanRecs = records.filter((r) => r.loanId === loan.id);
   let principal = loan.amount;
   let paid = 0;
   let interestPaid = 0;
 
   for (const r of loanRecs) {
+    const recCurrency = (r.accountId ? accMap.get(r.accountId)?.currency : undefined) ?? loanCurrency;
+    const amt =
+      accounts.length > 0 && recCurrency !== loanCurrency
+        ? convertAmount(r.amount, recCurrency, loanCurrency, exchangeRates)
+        : r.amount;
+
     if (r.interest) {
-      interestPaid += r.amount;
+      interestPaid += amt;
     } else if (r.loanRecordType === 'INCREASE') {
-      principal += r.amount;
+      principal += amt;
     } else {
-      paid += r.amount;
+      paid += amt;
     }
   }
 
@@ -313,9 +362,10 @@ export function computeCashflowForecast(params: {
   const accMap = new Map(accounts.map((a) => [a.id, a]));
   const totalBalance = computeWalletBalance(accounts, transactions, baseCurrency, exchangeRates);
 
-  // Convert each saving pot from its linked account's currency into baseCurrency
+  // Convert each saving pot from its linked account's currency into baseCurrency (skip excluded accounts)
   const reservedInGoals = savingGoals.reduce((sum, g) => {
     const acc = g.accountId ? accMap.get(g.accountId) : undefined;
+    if (acc && !acc.includeInBalance) return sum;
     const val = convertAmount(Math.max(0, g.savedAmount), acc?.currency ?? baseCurrency, baseCurrency, exchangeRates);
     return sum + val;
   }, 0);
@@ -335,6 +385,7 @@ export function computeCashflowForecast(params: {
 
   for (const rule of plannedRules) {
     const acc = accMap.get(rule.accountId);
+    if (acc && !acc.includeInBalance) continue;
     const val = convertAmount(rule.amount, acc?.currency ?? baseCurrency, baseCurrency, exchangeRates);
     let cursor = new Date(rule.startDate);
     if (Number.isNaN(cursor.getTime())) continue;
@@ -405,18 +456,20 @@ export function computeCashflowTimeline(params: {
   const startBalance = computeWalletBalance(accounts, transactions, baseCurrency, exchangeRates);
   const reservedInGoals = savingGoals.reduce((sum, g) => {
     const acc = g.accountId ? accMap.get(g.accountId) : undefined;
+    if (acc && !acc.includeInBalance) return sum;
     return sum + convertAmount(Math.max(0, g.savedAmount), acc?.currency ?? baseCurrency, baseCurrency, exchangeRates);
   }, 0);
 
   const now = new Date();
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  const endLimit = new Date(todayStart.getTime() + days * 24 * 60 * 60 * 1000);
+  const endLimit = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, 23, 59, 59, 999);
 
   // Map day index -> delta + labels
   const dayDeltas = new Map<number, { delta: number; events: string[] }>();
 
   for (const rule of plannedRules) {
     const acc = accMap.get(rule.accountId);
+    if (acc && !acc.includeInBalance) continue;
     const val = convertAmount(rule.amount, acc?.currency ?? baseCurrency, baseCurrency, exchangeRates);
     let cursor = new Date(rule.startDate);
     if (Number.isNaN(cursor.getTime())) continue;
@@ -448,7 +501,8 @@ export function computeCashflowTimeline(params: {
   const points: TimelinePoint[] = [];
 
   for (let i = 0; i <= days; i++) {
-    const d = new Date(todayStart.getTime() + i * 24 * 60 * 60 * 1000);
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i, 0, 0, 0, 0);
+    const localDateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const entry = dayDeltas.get(i);
     if (entry) running += entry.delta;
     const simOffsetApplied = i >= whatIfDayOffset ? whatIfExpense : 0;
@@ -457,7 +511,7 @@ export function computeCashflowTimeline(params: {
     minSimulatedBalance = Math.min(minSimulatedBalance, simBal);
 
     points.push({
-      dateKey: d.toISOString().slice(0, 10),
+      dateKey: localDateKey,
       label: d.toLocaleDateString(undefined, { day: '2-digit', month: 'short' }),
       balance: Math.round(running * 100) / 100,
       simulatedBalance: Math.round(simBal * 100) / 100,
@@ -614,8 +668,28 @@ export function computeSavingGoalMonthlyPlan(targetAmount: number, savedAmount: 
  * Safely evaluate simple arithmetic expressions like "45 + 12.50" or "120 / 3"
  * so users can calculate amounts directly inside the transaction entry modal.
  */
+function normalizeMathNumberToken(raw: string): string {
+  const hasDot = raw.includes('.');
+  const hasComma = raw.includes(',');
+  if (hasDot && hasComma) {
+    return raw.lastIndexOf(',') > raw.lastIndexOf('.')
+      ? raw.replace(/\./g, '').replace(',', '.')
+      : raw.replace(/,/g, '');
+  }
+  if (hasComma) {
+    const parts = raw.split(',');
+    return parts.length > 2 ? parts.join('') : raw.replace(',', '.');
+  }
+  if (hasDot) {
+    const parts = raw.split('.');
+    if (parts.length > 2) return parts.join('');
+  }
+  return raw;
+}
+
 export function evaluateMathExpression(expr: string): number | null {
-  const cleaned = expr.replace(/,/g, '.').replace(/[^0-9+\-*/().\s]/g, '').trim();
+  const normalized = expr.replace(/['’]/g, '').replace(/\d[\d.,]*/g, normalizeMathNumberToken);
+  const cleaned = normalized.replace(/[^0-9+\-*/().\s]/g, '').trim();
   if (!cleaned) return null;
   if (/^\d+(\.\d+)?$/.test(cleaned)) {
     const num = parseFloat(cleaned);

@@ -92,7 +92,7 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
   onClose,
   onOpenCsvImport,
 }) => {
-  const { data, replaceAllData, updateSettings, enterDemoMode, notify } = useWallet();
+  const { data, replaceAllData, updateSettings, isDemoMode, enterDemoMode, exitDemoMode, notify } = useWallet();
   const { lang } = useT();
   const isDe = lang === 'de';
 
@@ -152,6 +152,10 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
   };
 
   const handleCompleteCustomSetup = () => {
+    if (isDemoMode) {
+      notify(isDe ? 'Bitte erst die Demo-Sandbox beenden.' : 'Exit Demo Sandbox first.', 'error');
+      return;
+    }
     const activePresets = presets.filter((p) => p.enabled && p.name.trim());
     if (activePresets.length === 0) {
       notify(isDe ? 'Mindestens ein Konto aktivieren' : 'Enable at least one account', 'error');
@@ -232,7 +236,39 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
       title={isDe ? 'Einrichtungs-Assistent (DE / AT / CH)' : 'Setup Wizard (DE / AT / CH)'}
       maxWidth="max-w-xl"
     >
-      {step === 'CHOICE' ? (
+      {isDemoMode ? (
+        <div className="space-y-4">
+          <div className="p-4 rounded-xl bg-[#F57A3D]/10 border border-[#F57A3D]/30 text-xs space-y-2">
+            <p className="font-bold text-sm text-[#09090A] dark:text-[#FAFAFC]">
+              {isDe ? 'Demo-Sandbox ist aktuell aktiv' : 'Demo Sandbox is currently active'}
+            </p>
+            <p className="text-[#74747A]">
+              {isDe
+                ? 'Um deine echten Konten einzurichten oder eine Bank-CSV zu importieren, beende zuerst den Demo-Modus.'
+                : 'Exit Demo Sandbox first before configuring your real accounts or importing bank CSVs.'}
+            </p>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg text-xs font-semibold text-[#74747A]"
+            >
+              {isDe ? 'Schließen' : 'Close'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                exitDemoMode();
+                setStep('CHOICE');
+              }}
+              className="px-4 py-2 rounded-lg text-xs font-bold bg-[#5C3DF5] text-white hover:bg-[#4D33CC]"
+            >
+              {isDe ? 'Demo beenden & Starten' : 'Exit Demo & Continue'}
+            </button>
+          </div>
+        </div>
+      ) : step === 'CHOICE' ? (
         <div className="space-y-4">
           <div className="p-4 rounded-xl bg-[#5C3DF5]/10 border border-[#5C3DF5]/20 flex items-start gap-3">
             <Sparkles className="w-5 h-5 text-[#5C3DF5] shrink-0 mt-0.5" />
